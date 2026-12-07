@@ -12,7 +12,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-macOS%2014%2B%20(Apple%20Silicon)-2E5BFF?style=flat-square" alt="macOS 14+" />
   <img src="https://img.shields.io/badge/Swift-5.9%20%2F%20SwiftUI%20%2B%20AppKit-F05138?style=flat-square" alt="Swift" />
-  <img src="https://img.shields.io/badge/version-v1.0.0-1E7E4C?style=flat-square" alt="v1.0.0" />
+  <img src="https://img.shields.io/badge/version-v1.0.1-1E7E4C?style=flat-square" alt="v1.0.1" />
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="Apache-2.0" />
 </p>
 
@@ -36,9 +36,9 @@
 ## 核心特性
 
 - **纯原生 macOS 体验**：基于 SwiftUI 与 AppKit 打造，零 Electron 负担，启动迅速、输入跟手，支持浅色 / 深色自动跟随与「钴蓝 / 霜白 / 珊瑚」三套主题配色及配套应用图标（支持外部 JSON 自定义皮肤）。
-- **本地优先的 Markdown 存储**：每篇笔记独立保存为标准 `.md` 文件及本地附件目录，可自由选择与迁移数据文件夹，并安全识别外部编辑器改动，数据完全掌握在自己手中。
+- **本地优先的 Markdown 存储与外部文件直开**：每篇笔记独立保存为标准 `.md` 文件及本地附件目录，可自由选择与迁移数据文件夹；支持从 Finder「打开方式」或 `⌘O` 直接打开外部 `.md` / `.markdown` 文件，在主界面内联编辑（双击弹出独立窗口）并无损差异化保存回原路径，配合侧栏「本地文件」分组与本地文件夹管理，数据完全掌握在自己手中。
 - **流畅块级与富文本编辑**：
-  - 支持 `/` 快捷命令（支持拼音与英文检索）、Markdown 快捷输入、多级标题、悬浮大纲、最多六栏布局、普通表格编辑、可折叠/可切换语言/一键复制的代码块；
+  - 支持 `/` 快捷命令（支持拼音与英文检索）、Markdown 快捷输入、多级标题、悬浮大纲、最多六栏布局、自适应列宽表格（支持边框 `+` 引导插行/插列与整行多格智能复制粘贴）、可折叠/可切换语言/一键复制的代码块；
   - 圈选文字即弹出简洁浮动工具栏（字体、字号、对齐、加粗、斜体、下划线、删除线、文字色、高亮、格式刷与转待办）；
   - 智能粘贴网页图文与富文本内容并自动缓存本地图片。
 - **待办清单与日历联动**：
@@ -53,8 +53,8 @@
 ## 下载与安装
 
 1. 前往本仓库右侧的 **[Releases](../../releases)** 页面，下载最新版本安装包：
-   - 推荐：`ZiNote-1.0.0-macOS-arm64.dmg`（可视化拖拽安装）
-   - 免安装：`ZiNote-1.0.0-macOS-arm64.zip`
+   - 推荐：`ZiNote-1.0.1-macOS-arm64.dmg`（可视化拖拽安装）
+   - 免安装：`ZiNote-1.0.1-macOS-arm64.zip`
 2. 打开 `.dmg` 后，将 **ZiNote** 拖入右侧 **Applications** 文件夹即可完成安装：
 
 <p align="center">

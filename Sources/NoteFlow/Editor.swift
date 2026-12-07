@@ -300,6 +300,9 @@ enum Action: Equatable {
     var isChoosingColumns: Bool { columnParentActions != nil }
     var isParagraphMenu: Bool { lineCommand?.isEmpty == false }
     @Published var lineControl: LineControl?
+    @Published var tableGuides: TableHoverGuides?
+    @Published var hoveredTableAxis: TableGuideAxis?
+    var tableGuideHovered = false
     @Published var tableInsertion: TableInsertionRequest?
     private var target: NSRange?
     @Published private(set) var activeID: UUID?
@@ -905,7 +908,7 @@ enum Action: Equatable {
         if let container = textContainer, container.containerSize.width == available, let manager = layoutManager {
             manager.ensureLayout(for: container)
             let bottom = max(manager.usedRect(for: container).maxY, manager.extraLineFragmentRect.maxY)
-            return max(34, ceil(bottom + 14))
+            return max(34, ceil(bottom + 2 * textContainerInset.height + 10))
         }
         let measured = ArticlePaste.measuringCopy(textStorage, width: available)
         let storage = NSTextStorage(attributedString: measured)
@@ -918,7 +921,7 @@ enum Action: Equatable {
         manager.applyHeadingFolds((layoutManager as? EditorLayoutManager)?.foldedRanges ?? [])
         manager.ensureLayout(for: container)
         let bottom = max(manager.usedRect(for: container).maxY, manager.extraLineFragmentRect.maxY)
-        return max(34, ceil(bottom + 14))
+        return max(34, ceil(bottom + 2 * textContainerInset.height + 10))
     }
 
     func insertionCaretRect() -> NSRect? {
@@ -1782,6 +1785,9 @@ enum Action: Equatable {
             range.length -= ending.utf16.count
         }
         if format == .string {
+            if let tsv = copiedTableTSV(from: selected) {
+                return board.setString(tsv, forType: type)
+            }
             let plain = (string as NSString).substring(with: range)
             let headings = clipboardHeadings(in: selected, selection: selection)
             let text = PageHeading.clipboardText(plain, headings: headings)
@@ -1790,15 +1796,25 @@ enum Action: Equatable {
         }
         let copied = NSMutableAttributedString(attributedString: selected.attributedSubstring(from: range))
         let full = NSRange(location: 0, length: copied.length)
+        let isSingleTableCell = copiedTableGrid(from: selected) == nil
         // The editor's line and paragraph spacing is for reading on screen.
         // Copy the text's own breaks without carrying that spacing into other editors.
+        // Also strip NSTextTableBlock when copying within a single cell so pasting into prose stays inline.
         selected.enumerateAttribute(.paragraphStyle, in: range) { value, span, _ in
-            guard let style = value as? NSParagraphStyle, style.textBlocks.isEmpty,
+            guard let style = value as? NSParagraphStyle,
                   let compact = style.mutableCopy() as? NSMutableParagraphStyle else { return }
-            compact.lineSpacing = 0
-            compact.paragraphSpacing = 0
-            compact.paragraphSpacingBefore = 0
-            copied.addAttribute(.paragraphStyle, value: compact, range: span)
+            if style.textBlocks.isEmpty {
+                compact.lineSpacing = 0
+                compact.paragraphSpacing = 0
+                compact.paragraphSpacingBefore = 0
+                copied.addAttribute(.paragraphStyle, value: compact, range: span)
+            } else if isSingleTableCell {
+                compact.textBlocks = []
+                compact.lineSpacing = 0
+                compact.paragraphSpacing = 0
+                compact.paragraphSpacingBefore = 0
+                copied.addAttribute(.paragraphStyle, value: compact, range: span)
+            }
         }
         if format == .html {
             let headings = clipboardHeadings(in: selected, selection: selection)
@@ -1828,6 +1844,10 @@ enum Action: Equatable {
         if let data = board.data(forType: Whiteboard.documentClipboardType),
            let canvas = try? JSONDecoder().decode(Whiteboard.self, from: data),
            session?.insertBoard(canvas, replacing: selectedRange()) == true { return }
+        if tableBlock(at: selectedRange().location) != nil, pasteIntoTable(from: board) {
+            session?.closeCommands()
+            return
+        }
         if let text = board.string(forType: .string), pasteTableGrid(text) {
             session?.closeCommands()
             return

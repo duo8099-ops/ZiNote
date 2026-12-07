@@ -14,6 +14,84 @@ struct LineControl: Equatable {
     let centerY: CGFloat
 }
 
+enum TableGuideAxis: Equatable {
+    case row
+    case column
+}
+
+struct TableHoverGuides: Equatable {
+    let cellIndex: Int
+    let tableRect: CGRect
+    let rowIndex: Int
+    let columnIndex: Int
+    let rowGuideY: CGFloat
+    let insertRowAbove: Bool
+    let columnGuideX: CGFloat
+    let columnGuideAtTop: Bool
+    let insertColumnLeft: Bool
+    let canAddColumn: Bool
+
+    private var isCornerCollision: Bool {
+        guard canAddColumn else { return false }
+        let nearLeftEdge = abs(columnGuideX - tableRect.minX) < 12
+        let colEdgeY = columnGuideAtTop ? tableRect.minY : tableRect.maxY
+        let nearSameVerticalEdge = abs(rowGuideY - colEdgeY) < 12
+        return nearLeftEdge && nearSameVerticalEdge
+    }
+
+    var rowHandlePoint: CGPoint {
+        let baseX = tableRect.minX - 16
+        let baseY = rowGuideY
+        if isCornerCollision {
+            let yShift: CGFloat = columnGuideAtTop ? 6 : -6
+            return CGPoint(x: baseX, y: baseY + yShift)
+        }
+        return CGPoint(x: baseX, y: baseY)
+    }
+
+    var columnHandlePoint: CGPoint {
+        let baseX = columnGuideX
+        let baseY = columnGuideAtTop ? max(14, tableRect.minY - 16) : tableRect.maxY + 16
+        if isCornerCollision {
+            return CGPoint(x: baseX + 10, y: baseY)
+        }
+        return CGPoint(x: baseX, y: baseY)
+    }
+
+    func hoveredAxis(at point: CGPoint) -> TableGuideAxis? {
+        let rowDist = hypot(point.x - rowHandlePoint.x, point.y - rowHandlePoint.y)
+        let colDist = canAddColumn ? hypot(point.x - columnHandlePoint.x, point.y - columnHandlePoint.y) : .infinity
+        let hitRadius: CGFloat = 15
+        if rowDist <= hitRadius || colDist <= hitRadius {
+            return rowDist <= colDist ? .row : .column
+        }
+        return nil
+    }
+
+    /// 鼠标移向行/列 `+` 按钮（含按钮周围热区与表格边缘过渡走廊）时锁定当前引导，避免按钮跳走或被表格下方段落清空。
+    func containsApproachPoint(_ point: CGPoint) -> Bool {
+        let row = rowHandlePoint
+        if hypot(point.x - row.x, point.y - row.y) <= 22 { return true }
+        if point.x >= row.x - 16 && point.x <= tableRect.minX + 6 && abs(point.y - row.y) <= 18 {
+            return true
+        }
+        if canAddColumn {
+            let col = columnHandlePoint
+            if hypot(point.x - col.x, point.y - col.y) <= 22 { return true }
+            if columnGuideAtTop {
+                if abs(point.x - col.x) <= 18 && point.y >= col.y - 16 && point.y <= tableRect.minY + 6 {
+                    return true
+                }
+            } else {
+                if abs(point.x - col.x) <= 18 && point.y >= tableRect.maxY - 6 && point.y <= col.y + 16 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+}
+
 extension PageTextView {
     func line(at location: Int) -> EditorLine? {
         guard let storage = textStorage, location >= 0, location <= storage.length else { return nil }
@@ -55,14 +133,30 @@ extension PageTextView {
     func suppressLineControlWhileTyping() {
         lineControlSuppressed = hoveredLineStart != nil
         if session?.lineControl != nil { session?.lineControl = nil }
+        if session?.tableGuides != nil { session?.tableGuides = nil }
+        if session?.hoveredTableAxis != nil { session?.hoveredTableAxis = nil }
+        session?.tableGuideHovered = false
     }
 
     func updateLineControl(at point: NSPoint?) {
         guard let session else { return }
-        if let point, point.x < 0, let control = session.lineControl,
-           abs(point.y - control.centerY) <= 10,
-           tableBlock(at: control.line.paragraph.location) != nil {
+        if point == nil && session.tableGuideHovered {
             return
+        }
+        if let point, let currentGuides = session.tableGuides {
+            let directAxis = currentGuides.hoveredAxis(at: point)
+            if session.hoveredTableAxis != directAxis {
+                session.hoveredTableAxis = directAxis
+            }
+            if directAxis != nil {
+                NSCursor.pointingHand.set()
+            }
+            if directAxis != nil || session.tableGuideHovered || currentGuides.containsApproachPoint(point) {
+                if session.lineControl != nil { session.lineControl = nil }
+                return
+            }
+        } else if session.hoveredTableAxis != nil {
+            session.hoveredTableAxis = nil
         }
         let line = point.flatMap(lineUnderPointer)
         let start = line?.paragraph.location
@@ -70,14 +164,155 @@ extension PageTextView {
             hoveredLineStart = start
             lineControlSuppressed = false
         }
-        guard let line, let window, !lineControlSuppressed else {
+        guard let point, let line, let window, !lineControlSuppressed else {
             if session.lineControl != nil { session.lineControl = nil }
+            if session.tableGuides != nil { session.tableGuides = nil }
             return
         }
+        if tableBlock(at: line.paragraph.location) != nil {
+            if session.lineControl != nil { session.lineControl = nil }
+            let nextGuides = computeTableGuides(at: point, cellLocation: line.paragraph.location)
+            if session.tableGuides != nextGuides { session.tableGuides = nextGuides }
+            return
+        }
+        if session.tableGuides != nil { session.tableGuides = nil }
         let caret = firstRect(forCharacterRange: NSRange(location: line.paragraph.location, length: 0), actualRange: nil)
         let rect = convert(window.convertFromScreen(caret), from: nil)
         let next = LineControl(line: line, centerY: rect.midY)
         if session.lineControl != next { session.lineControl = next }
+    }
+
+    private func computeTableGuides(at point: NSPoint, cellLocation: Int) -> TableHoverGuides? {
+        guard isEditable, let storage = textStorage, let manager = layoutManager, let container = textContainer,
+              let hoveredBlock = tableBlock(at: cellLocation) else { return nil }
+        let table = hoveredBlock.table
+        let columns = table.numberOfColumns
+        guard (1...100).contains(columns) else { return nil }
+        let source = storage.string as NSString
+        let origin = textContainerOrigin
+        manager.ensureLayout(for: container)
+
+        var start = source.paragraphRange(for: NSRange(location: min(cellLocation, max(0, storage.length - 1)), length: 0)).location
+        while start > 0 {
+            let prev = source.paragraphRange(for: NSRange(location: start - 1, length: 0))
+            guard tableBlock(at: prev.location)?.table === table else { break }
+            start = prev.location
+        }
+
+        var rowMinY: [Int: CGFloat] = [:]
+        var rowMaxY: [Int: CGFloat] = [:]
+        var colMinX: [Int: CGFloat] = [:]
+        var colMaxX: [Int: CGFloat] = [:]
+        var cellLocations: [Int: [Int: Int]] = [:]
+
+        var offset = start
+        while offset < storage.length, let block = tableBlock(at: offset), block.table === table {
+            let para = source.paragraphRange(for: NSRange(location: offset, length: 0))
+            let r = block.startingRow
+            let c = block.startingColumn
+            if cellLocations[r]?[c] == nil {
+                cellLocations[r, default: [:]][c] = offset
+            }
+            let glyphRange = manager.glyphRange(forCharacterRange: para, actualCharacterRange: nil)
+            if glyphRange.length > 0 {
+                var contentRect = CGRect.null
+                manager.enumerateLineFragments(forGlyphRange: glyphRange) { rect, _, _, _, _ in
+                    contentRect = contentRect.isNull ? rect : contentRect.union(rect)
+                }
+                if !contentRect.isNull {
+                    // Read-only border box derived from laid-out line fragments + cell padding/border.
+                    // Never call table.boundsRect(for:) here because AppKit mutates NSTextTable's cached row heights.
+                    let padL = block.width(for: .padding, edge: .minX)
+                    let padR = block.width(for: .padding, edge: .maxX)
+                    let padT = block.width(for: .padding, edge: .minY)
+                    let padB = block.width(for: .padding, edge: .maxY)
+                    let bdrL = block.width(for: .border, edge: .minX) * 0.5
+                    let bdrR = block.width(for: .border, edge: .maxX) * 0.5
+                    let bdrT = block.width(for: .border, edge: .minY) * 0.5
+                    let bdrB = block.width(for: .border, edge: .maxY) * 0.5
+                    let left = contentRect.minX - padL - bdrL + origin.x
+                    let right = contentRect.maxX + padR + bdrR + origin.x
+                    let top = contentRect.minY - padT - bdrT + origin.y
+                    let bottom = contentRect.maxY + padB + bdrB + origin.y
+                    rowMinY[r] = min(rowMinY[r] ?? top, top)
+                    rowMaxY[r] = max(rowMaxY[r] ?? bottom, bottom)
+                    colMinX[c] = min(colMinX[c] ?? left, left)
+                    colMaxX[c] = max(colMaxX[c] ?? right, right)
+                }
+            }
+            offset = NSMaxRange(para)
+        }
+
+        guard let minX = colMinX.values.min(), let maxX = colMaxX.values.max(),
+              let minY = rowMinY.values.min(), let maxY = rowMaxY.values.max() else { return nil }
+        let tableRect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        guard tableRect.insetBy(dx: -24, dy: -22).contains(point) else { return nil }
+
+        let rowIndex = rowMinY.keys.first { r in
+            guard let top = rowMinY[r], let bottom = rowMaxY[r] else { return false }
+            return point.y >= top && point.y <= bottom
+        } ?? rowMinY.keys.min { r1, r2 in
+            let d1 = min(abs(point.y - (rowMinY[r1] ?? 0)), abs(point.y - (rowMaxY[r1] ?? 0)))
+            let d2 = min(abs(point.y - (rowMinY[r2] ?? 0)), abs(point.y - (rowMaxY[r2] ?? 0)))
+            return d1 < d2
+        } ?? hoveredBlock.startingRow
+        let colIndex = colMinX.keys.first { c in
+            guard let left = colMinX[c], let right = colMaxX[c] else { return false }
+            return point.x >= left && point.x <= right
+        } ?? colMinX.keys.min { c1, c2 in
+            let d1 = min(abs(point.x - (colMinX[c1] ?? 0)), abs(point.x - (colMaxX[c1] ?? 0)))
+            let d2 = min(abs(point.x - (colMinX[c2] ?? 0)), abs(point.x - (colMaxX[c2] ?? 0)))
+            return d1 < d2
+        } ?? hoveredBlock.startingColumn
+
+        guard let rTop = rowMinY[rowIndex], let rBottom = rowMaxY[rowIndex],
+              let cLeft = colMinX[colIndex], let cRight = colMaxX[colIndex] else { return nil }
+
+        let insertRowAbove = point.y < (rTop + rBottom) / 2
+        let rowGuideY: CGFloat
+        if insertRowAbove {
+            if let prevBottom = rowMaxY[rowIndex - 1] {
+                rowGuideY = (prevBottom + rTop) / 2
+            } else {
+                rowGuideY = rTop
+            }
+        } else {
+            if let nextTop = rowMinY[rowIndex + 1] {
+                rowGuideY = (rBottom + nextTop) / 2
+            } else {
+                rowGuideY = rBottom
+            }
+        }
+        let insertColumnLeft = point.x < (cLeft + cRight) / 2
+        let columnGuideX: CGFloat
+        if insertColumnLeft {
+            if let prevRight = colMaxX[colIndex - 1] {
+                columnGuideX = (prevRight + cLeft) / 2
+            } else {
+                columnGuideX = cLeft
+            }
+        } else {
+            if let nextLeft = colMinX[colIndex + 1] {
+                columnGuideX = (cRight + nextLeft) / 2
+            } else {
+                columnGuideX = cRight
+            }
+        }
+        let columnGuideAtTop = point.y < tableRect.midY
+        let targetCell = cellLocations[rowIndex]?[colIndex] ?? cellLocation
+
+        return TableHoverGuides(
+            cellIndex: targetCell,
+            tableRect: tableRect,
+            rowIndex: rowIndex,
+            columnIndex: colIndex,
+            rowGuideY: rowGuideY,
+            insertRowAbove: insertRowAbove,
+            columnGuideX: columnGuideX,
+            columnGuideAtTop: columnGuideAtTop,
+            insertColumnLeft: insertColumnLeft,
+            canAddColumn: columns < 100
+        )
     }
 
     private func lineUnderPointer(_ point: NSPoint) -> EditorLine? {
@@ -94,9 +329,15 @@ extension PageTextView {
         guard layoutManager.numberOfGlyphs > 0 else { return nil }
         let glyph = layoutManager.glyphIndex(for: position, in: container)
         guard glyph < layoutManager.numberOfGlyphs else { return nil }
+        let charIndex = layoutManager.characterIndexForGlyph(at: glyph)
         let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        guard (fragment.minY..<fragment.maxY).contains(position.y) else { return nil }
-        return line(at: layoutManager.characterIndexForGlyph(at: glyph))
+        if (fragment.minY..<fragment.maxY).contains(position.y) {
+            return line(at: charIndex)
+        }
+        if tableBlock(at: charIndex) != nil {
+            return line(at: charIndex)
+        }
+        return nil
     }
 
     func openLineMenu(at location: Int? = nil) {
@@ -241,13 +482,8 @@ struct LineGutter: View {
     @State private var hovered: WorkspaceGlyph?
 
     var body: some View {
-        if let block = editor.tableBlock(at: control.line.paragraph.location) {
-            let columnTarget = editor.tableColumnTarget(at: control.line.paragraph.location)
-            let column = editor.tableBlock(at: columnTarget)?.startingColumn ?? block.startingColumn
-            HStack(spacing: 0) {
-                tableHandle(.row, glyph: .row, title: "第 \(block.startingRow + 1) 行操作")
-                tableHandle(.column, glyph: .column, title: "第 \(column + 1) 列操作")
-            }
+        if editor.tableBlock(at: control.line.paragraph.location) != nil {
+            EmptyView()
         } else if control.line.isEmpty {
             Button { editor.openLineMenu(at: control.line.paragraph.location) } label: {
                 WorkspaceGlyph.plus.icon(14)
@@ -262,16 +498,307 @@ struct LineGutter: View {
                 .frame(width: 20, height: 20)
         }
     }
+}
 
-    private func tableHandle(_ axis: PageTextView.TableAxis, glyph: WorkspaceGlyph, title: String) -> some View {
-        Button { editor.showTableAxisMenu(axis, for: control) } label: {
-            glyph.icon(14)
-                .frame(width: 18, height: 20)
-                .contentShape(Rectangle())
+struct TableBorderGuideLinesOverlay: View {
+    let guides: TableHoverGuides
+    let hoveredAxis: TableGuideAxis?
+    let gutterWidth: CGFloat
+    @ObservedObject private var skins = SkinStore.shared
+
+    var body: some View {
+        let colors = skins.current.colors
+        ZStack(alignment: .topLeading) {
+            if hoveredAxis == .row {
+                Rectangle()
+                    .fill(colors.accent.color)
+                    .frame(width: max(0, guides.tableRect.width), height: 2)
+                    .offset(x: gutterWidth + guides.tableRect.minX, y: guides.rowGuideY - 1)
+            }
+            if hoveredAxis == .column && guides.canAddColumn {
+                Rectangle()
+                    .fill(colors.accent.color)
+                    .frame(width: 2, height: max(0, guides.tableRect.height))
+                    .offset(x: gutterWidth + guides.columnGuideX - 1, y: guides.tableRect.minY)
+            }
         }
-        .modifier(GutterHover(glyph: glyph, hovered: $hovered))
-        .help(title)
-        .accessibilityLabel(title)
+        .allowsHitTesting(false)
+    }
+}
+
+struct TableGuideRowHandleOverlay: View {
+    let guides: TableHoverGuides
+    let hoveredAxis: TableGuideAxis?
+    let editor: PageTextView
+    let gutterWidth: CGFloat
+    @ObservedObject private var skins = SkinStore.shared
+
+    private let hitSize: CGFloat = 28
+
+    var body: some View {
+        let rowPoint = guides.rowHandlePoint
+        TableGuideHandleButton(
+            colors: skins.current.colors,
+            externallyHovered: hoveredAxis == .row,
+            helpText: guides.insertRowAbove ? "在此处上方插入行（右键更多行操作）" : "在此处下方插入行（右键更多行操作）",
+            accessibilityLabel: guides.insertRowAbove ? "在上方插入行" : "在下方插入行",
+            onHoverChanged: { hovering in
+                editor.session?.tableGuideHovered = hovering
+                if hovering {
+                    editor.session?.hoveredTableAxis = .row
+                } else if editor.session?.hoveredTableAxis == .row {
+                    editor.session?.hoveredTableAxis = nil
+                }
+            },
+            onAction: {
+                editor.session?.hoveredTableAxis = nil
+                editor.session?.tableGuideHovered = false
+                editor.session?.tableGuides = nil
+                editor.executeTableCommand(guides.insertRowAbove ? .rowAbove : .rowBelow, at: guides.cellIndex)
+            },
+            menuEntries: { editor.tablePrismEntries(at: guides.cellIndex, axis: .row) }
+        )
+        .frame(width: hitSize, height: hitSize)
+        .offset(x: gutterWidth + rowPoint.x - hitSize / 2,
+                y: rowPoint.y - hitSize / 2)
+        .onDisappear {
+            if editor.session?.hoveredTableAxis == .row {
+                editor.session?.hoveredTableAxis = nil
+            }
+            editor.session?.tableGuideHovered = false
+        }
+    }
+}
+
+struct TableGuideColumnHandleOverlay: View {
+    let guides: TableHoverGuides
+    let hoveredAxis: TableGuideAxis?
+    let editor: PageTextView
+    let gutterWidth: CGFloat
+    @ObservedObject private var skins = SkinStore.shared
+
+    private let hitSize: CGFloat = 28
+
+    var body: some View {
+        let colPoint = guides.columnHandlePoint
+        TableGuideHandleButton(
+            colors: skins.current.colors,
+            externallyHovered: hoveredAxis == .column,
+            helpText: guides.insertColumnLeft ? "在此处左侧插入列（右键更多列操作）" : "在此处右侧插入列（右键更多列操作）",
+            accessibilityLabel: guides.insertColumnLeft ? "在左侧插入列" : "在右侧插入列",
+            onHoverChanged: { hovering in
+                editor.session?.tableGuideHovered = hovering
+                if hovering {
+                    editor.session?.hoveredTableAxis = .column
+                } else if editor.session?.hoveredTableAxis == .column {
+                    editor.session?.hoveredTableAxis = nil
+                }
+            },
+            onAction: {
+                editor.session?.hoveredTableAxis = nil
+                editor.session?.tableGuideHovered = false
+                editor.session?.tableGuides = nil
+                editor.executeTableCommand(guides.insertColumnLeft ? .columnLeft : .columnRight, at: guides.cellIndex)
+            },
+            menuEntries: { editor.tablePrismEntries(at: guides.cellIndex, axis: .column) }
+        )
+        .frame(width: hitSize, height: hitSize)
+        .offset(x: gutterWidth + colPoint.x - hitSize / 2,
+                y: colPoint.y - hitSize / 2)
+        .onDisappear {
+            if editor.session?.hoveredTableAxis == .column {
+                editor.session?.hoveredTableAxis = nil
+            }
+            editor.session?.tableGuideHovered = false
+        }
+    }
+}
+
+private struct TableGuideHandleButton: NSViewRepresentable {
+    let colors: SkinColors
+    let externallyHovered: Bool
+    let helpText: String
+    let accessibilityLabel: String
+    let onHoverChanged: (Bool) -> Void
+    let onAction: () -> Void
+    let menuEntries: @MainActor () -> [PrismMenuEntry]
+
+    func makeNSView(context: Context) -> TableGuideHandleNSView {
+        TableGuideHandleNSView(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
+    }
+
+    func updateNSView(_ view: TableGuideHandleNSView, context: Context) {
+        view.colors = colors
+        view.externallyHovered = externallyHovered
+        view.toolTip = helpText
+        view.onHoverChanged = onHoverChanged
+        view.onAction = onAction
+        view.menuEntries = menuEntries
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.button)
+        view.setAccessibilityLabel(accessibilityLabel)
+        view.needsDisplay = true
+    }
+}
+
+private final class TableGuideHandleNSView: NSView {
+    var colors: SkinColors = SkinStore.shared.current.colors
+    var externallyHovered = false {
+        didSet {
+            guard externallyHovered != oldValue else { return }
+            needsDisplay = true
+        }
+    }
+    var onHoverChanged: ((Bool) -> Void)?
+    var onAction: (() -> Void)?
+    var menuEntries: (@MainActor () -> [PrismMenuEntry])?
+
+    private var trackingArea: NSTrackingArea?
+    private var hovered = false {
+        didSet {
+            guard hovered != oldValue else { return }
+            needsDisplay = true
+            onHoverChanged?(hovered)
+        }
+    }
+    private var pressed = false {
+        didSet {
+            guard pressed != oldValue else { return }
+            needsDisplay = true
+        }
+    }
+
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+        syncHoverFromWindow()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            hovered = false
+            pressed = false
+        } else {
+            window?.invalidateCursorRects(for: self)
+            syncHoverFromWindow()
+        }
+    }
+
+    private func syncHoverFromWindow() {
+        guard let window else { hovered = false; return }
+        let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        hovered = bounds.contains(local)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        NSCursor.pointingHand.set()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        hovered = true
+        NSCursor.pointingHand.set()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        pressed = false
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {
+            presentMenu(for: event)
+            return
+        }
+        pressed = true
+        var inside = true
+        while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let local = convert(next.locationInWindow, from: nil)
+            inside = bounds.insetBy(dx: -4, dy: -4).contains(local)
+            pressed = inside
+            if next.type == .leftMouseUp { break }
+        }
+        pressed = false
+        if inside {
+            hovered = false
+            onAction?()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        presentMenu(for: event)
+    }
+
+    private func presentMenu(for event: NSEvent) {
+        guard let window, let menuEntries else { return }
+        let screenPoint = window.convertPoint(toScreen: event.locationInWindow)
+        Task { @MainActor in
+            PrismMenuController.shared.show(entries: menuEntries(), atScreenPoint: screenPoint, in: window)
+        }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        hovered = false
+        onAction?()
+        return true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        let active = hovered || externallyHovered || pressed
+        let diameter: CGFloat = pressed ? 21 : (active ? 23 : 22)
+        let circleRect = CGRect(
+            x: (bounds.width - diameter) / 2,
+            y: (bounds.height - diameter) / 2,
+            width: diameter,
+            height: diameter
+        )
+
+        let shadowColor = colors.ink.nsColor().withAlphaComponent(active ? 0.22 : 0.14).cgColor
+        ctx.setShadow(offset: CGSize(width: 0, height: -1), blur: active ? 4 : 3, color: shadowColor)
+        let fillColor = active ? colors.accent.nsColor().cgColor : colors.canvas.nsColor().cgColor
+        ctx.setFillColor(fillColor)
+        ctx.fillEllipse(in: circleRect)
+        ctx.setShadow(offset: .zero, blur: 0, color: nil)
+
+        let strokeColor = active
+            ? colors.accent.nsColor().cgColor
+            : colors.separatorStrong.nsColor().cgColor
+        ctx.setStrokeColor(strokeColor)
+        ctx.setLineWidth(1.1)
+        ctx.strokeEllipse(in: circleRect.insetBy(dx: 0.55, dy: 0.55))
+
+        let glyphHalf: CGFloat = active ? 5.25 : 4.75
+        let cx = bounds.midX
+        let cy = bounds.midY
+        ctx.setStrokeColor((active ? colors.accentInkNSColor : colors.ink2.nsColor()).cgColor)
+        ctx.setLineWidth(active ? 1.85 : 1.6)
+        ctx.setLineCap(.round)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: cx - glyphHalf, y: cy))
+        ctx.addLine(to: CGPoint(x: cx + glyphHalf, y: cy))
+        ctx.move(to: CGPoint(x: cx, y: cy - glyphHalf))
+        ctx.addLine(to: CGPoint(x: cx, y: cy + glyphHalf))
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 }
 

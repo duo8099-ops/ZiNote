@@ -3,7 +3,8 @@ import SwiftUI
 /// 左侧边栏专属 Quiet-Line 16×16 线性图标系（统一 1.45pt 圆头圆角光学线宽，仅作用于左侧导航栏）。
 enum SidebarGlyph {
     case notes, todo, calendar, sidebar
-    case page, pageActive, folder, tag
+    case favorites, pages, localFiles
+    case page, pageActive, folder, tag, hash
     case search, plus, more, settings
     case chevronDown, chevronRight
     case outlineExpand, outlineCollapse
@@ -30,6 +31,17 @@ private struct SidebarGlyphView: View {
             if let solid = glyph.solidFillPath {
                 ScaledGlyphPath(base: solid)
                     .fill(style: FillStyle(eoFill: false, antialiased: true))
+            }
+            if let secondary = glyph.secondaryStrokePath {
+                ScaledGlyphPath(base: secondary)
+                    .stroke(
+                        style: StrokeStyle(
+                            lineWidth: glyph.secondaryStrokeWidth * scale,
+                            lineCap: .round,
+                            lineJoin: .round
+                        )
+                    )
+                    .opacity(glyph.secondaryStrokeOpacity)
             }
             if let stroke = glyph.strokePath {
                 ScaledGlyphPath(base: stroke)
@@ -63,15 +75,32 @@ private extension SidebarGlyph {
         switch self {
         case .plus: 1.55
         case .chevronDown, .chevronRight: 1.5
-        case .page, .folder, .tag: 1.4
+        case .favorites, .pages, .localFiles, .tag: 1.42
+        case .hash: 1.38
+        case .page, .folder: 1.4
         default: 1.45
+        }
+    }
+
+    var secondaryStrokeWidth: CGFloat {
+        switch self {
+        case .pages: 1.38
+        case .localFiles: 1.35
+        default: 1.35
+        }
+    }
+
+    var secondaryStrokeOpacity: Double {
+        switch self {
+        case .pages: 0.58
+        case .localFiles: 0.85
+        default: 0.65
         }
     }
 
     var tintedFillOpacity: Double {
         switch self {
         case .sidebar: 0.16
-        case .pageActive: 0.13
         default: 0
         }
     }
@@ -81,8 +110,6 @@ private extension SidebarGlyph {
         case .sidebar:
             return Path(roundedRect: CGRect(x: 2.75, y: 3.5, width: 3.5, height: 9.0),
                         cornerSize: CGSize(width: 1.2, height: 1.2), style: .continuous)
-        case .pageActive:
-            return Self.pageOutlinePath()
         default:
             return nil
         }
@@ -92,14 +119,36 @@ private extension SidebarGlyph {
         switch self {
         case .calendar:
             return Path(ellipseIn: CGRect(x: 5.75 - 0.85, y: 9.9 - 0.85, width: 1.7, height: 1.7))
+        case .localFiles:
+            return Path(ellipseIn: CGRect(x: 11.1 - 0.9, y: 11.0 - 0.9, width: 1.8, height: 1.8))
         case .tag:
-            return Path(ellipseIn: CGRect(x: 5.6 - 0.85, y: 5.6 - 0.85, width: 1.7, height: 1.7))
+            return Path(ellipseIn: CGRect(x: 5.75 - 1.05, y: 5.75 - 1.05, width: 2.1, height: 2.1))
         case .more:
             var path = Path()
             let r: CGFloat = 1.08
             for cx in [3.5, 8.0, 12.5] as [CGFloat] {
                 path.addEllipse(in: CGRect(x: cx - r, y: 8.0 - r, width: r * 2, height: r * 2))
             }
+            return path
+        default:
+            return nil
+        }
+    }
+
+    var secondaryStrokePath: Path? {
+        var path = Path()
+        switch self {
+        case .pages:
+            // 后层轻叠纸页露出边角（与单页文档图标区分）
+            path.move(to: CGPoint(x: 5.6, y: 2.4))
+            path.addLine(to: CGPoint(x: 11.1, y: 2.4))
+            path.addQuadCurve(to: CGPoint(x: 12.9, y: 4.2), control: CGPoint(x: 12.9, y: 2.4))
+            path.addLine(to: CGPoint(x: 12.9, y: 10.6))
+            return path
+        case .localFiles:
+            // 磁盘前舱柔和凹槽线（右侧指示点由 solidFillPath 绘制）
+            path.move(to: CGPoint(x: 4.65, y: 11.0))
+            path.addLine(to: CGPoint(x: 7.35, y: 11.0))
             return path
         default:
             return nil
@@ -148,6 +197,27 @@ private extension SidebarGlyph {
             path.addLine(to: CGPoint(x: 6.25, y: 13.1))
             return path
 
+        case .favorites:
+            // 柔润光学五角星（11% 同色轻填由 tintedFillPath 绘制）
+            return Self.favoritesStarPath()
+
+        case .pages:
+            // 双页叠放文档库（后层轻叠由 secondaryStrokePath 绘制，前卡 11% 雾填由 tintedFillPath 绘制）
+            path.addRoundedRect(in: CGRect(x: 2.9, y: 4.3, width: 8.3, height: 9.4),
+                                cornerSize: CGSize(width: 2.0, height: 2.0), style: .continuous)
+            path.move(to: CGPoint(x: 5.15, y: 7.4))
+            path.addLine(to: CGPoint(x: 8.95, y: 7.4))
+            path.move(to: CGPoint(x: 5.15, y: 10.1))
+            path.addLine(to: CGPoint(x: 7.8, y: 10.1))
+            return path
+
+        case .localFiles:
+            // 本机磁盘/本地目录托盘：圆润斜面外壳 + 前舱分隔线（上盖 11% 雾填 + 前舱槽线与指示点）
+            path.addPath(Self.localFilesBodyPath())
+            path.move(to: CGPoint(x: 2.4, y: 8.85))
+            path.addLine(to: CGPoint(x: 13.6, y: 8.85))
+            return path
+
         case .page, .pageActive:
             // 纯空心轻折角纸面，移除内部密集横线
             path.addPath(Self.pageOutlinePath())
@@ -179,19 +249,19 @@ private extension SidebarGlyph {
             return path
 
         case .tag:
-            // 极简 45° 斜切圆角吊牌（中心圆孔由 solidFillPath 绘制）
-            let p1 = CGPoint(x: 2.75, y: 2.75)
-            let p2 = CGPoint(x: 7.95, y: 2.75)
-            let p3 = CGPoint(x: 13.65, y: 8.45)
-            let p4 = CGPoint(x: 8.45, y: 13.65)
-            let p5 = CGPoint(x: 2.75, y: 7.95)
-            path.move(to: CGPoint(x: 2.75, y: 5.2))
-            path.addArc(tangent1End: p1, tangent2End: p2, radius: 1.3)
-            path.addArc(tangent1End: p2, tangent2End: p3, radius: 1.35)
-            path.addArc(tangent1End: p3, tangent2End: p4, radius: 1.45)
-            path.addArc(tangent1End: p4, tangent2End: p5, radius: 1.45)
-            path.addArc(tangent1End: p5, tangent2End: p1, radius: 1.35)
-            path.closeSubpath()
+            // 45° 斜切圆润吊牌（11% 同色雾填 + 中心实心圆点）
+            return Self.tagOutlinePath()
+
+        case .hash:
+            // 子级标签轻井号（避免与一级「标签」吊牌图标重复）
+            path.move(to: CGPoint(x: 6.4, y: 3.1))
+            path.addLine(to: CGPoint(x: 5.1, y: 12.9))
+            path.move(to: CGPoint(x: 10.9, y: 3.1))
+            path.addLine(to: CGPoint(x: 9.6, y: 12.9))
+            path.move(to: CGPoint(x: 3.3, y: 6.2))
+            path.addLine(to: CGPoint(x: 12.9, y: 6.2))
+            path.move(to: CGPoint(x: 2.9, y: 9.9))
+            path.addLine(to: CGPoint(x: 12.5, y: 9.9))
             return path
 
         case .search:
@@ -266,6 +336,77 @@ private extension SidebarGlyph {
         }
     }
 
+    static func favoritesStarPath() -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: 8.0, y: 2.25))
+        path.addCurve(to: CGPoint(x: 8.74, y: 2.74),
+                      control1: CGPoint(x: 8.32, y: 2.25),
+                      control2: CGPoint(x: 8.61, y: 2.44))
+        path.addLine(to: CGPoint(x: 10.05, y: 5.62))
+        path.addLine(to: CGPoint(x: 13.18, y: 5.96))
+        path.addCurve(to: CGPoint(x: 13.63, y: 7.33),
+                      control1: CGPoint(x: 13.86, y: 6.03),
+                      control2: CGPoint(x: 14.14, y: 6.87))
+        path.addLine(to: CGPoint(x: 11.29, y: 9.45))
+        path.addLine(to: CGPoint(x: 11.93, y: 12.53))
+        path.addCurve(to: CGPoint(x: 10.77, y: 13.36),
+                      control1: CGPoint(x: 12.07, y: 13.20),
+                      control2: CGPoint(x: 11.36, y: 13.71))
+        path.addLine(to: CGPoint(x: 8.0, y: 11.74))
+        path.addLine(to: CGPoint(x: 5.23, y: 13.36))
+        path.addCurve(to: CGPoint(x: 4.07, y: 12.53),
+                      control1: CGPoint(x: 4.64, y: 13.71),
+                      control2: CGPoint(x: 3.93, y: 13.20))
+        path.addLine(to: CGPoint(x: 4.71, y: 9.45))
+        path.addLine(to: CGPoint(x: 2.37, y: 7.33))
+        path.addCurve(to: CGPoint(x: 2.82, y: 5.96),
+                      control1: CGPoint(x: 1.86, y: 6.87),
+                      control2: CGPoint(x: 2.14, y: 6.03))
+        path.addLine(to: CGPoint(x: 5.95, y: 5.62))
+        path.addLine(to: CGPoint(x: 7.26, y: 2.74))
+        path.addCurve(to: CGPoint(x: 8.0, y: 2.25),
+                      control1: CGPoint(x: 7.39, y: 2.44),
+                      control2: CGPoint(x: 7.68, y: 2.25))
+        path.closeSubpath()
+        return path
+    }
+
+    static func localFilesBodyPath() -> Path {
+        var path = Path()
+        let topLeft = CGPoint(x: 3.45, y: 3.0)
+        let topRight = CGPoint(x: 12.55, y: 3.0)
+        let midRight = CGPoint(x: 13.75, y: 8.85)
+        let botRight = CGPoint(x: 13.75, y: 13.15)
+        let botLeft = CGPoint(x: 2.25, y: 13.15)
+        let midLeft = CGPoint(x: 2.25, y: 8.85)
+        path.move(to: CGPoint(x: 8.0, y: 3.0))
+        path.addArc(tangent1End: topRight, tangent2End: midRight, radius: 1.6)
+        path.addArc(tangent1End: midRight, tangent2End: botRight, radius: 1.5)
+        path.addArc(tangent1End: botRight, tangent2End: botLeft, radius: 1.75)
+        path.addArc(tangent1End: botLeft, tangent2End: midLeft, radius: 1.75)
+        path.addArc(tangent1End: midLeft, tangent2End: topLeft, radius: 1.5)
+        path.addArc(tangent1End: topLeft, tangent2End: topRight, radius: 1.6)
+        path.closeSubpath()
+        return path
+    }
+
+    static func tagOutlinePath() -> Path {
+        var path = Path()
+        let p1 = CGPoint(x: 2.6, y: 2.6)
+        let p2 = CGPoint(x: 8.05, y: 2.6)
+        let p3 = CGPoint(x: 13.75, y: 8.3)
+        let p4 = CGPoint(x: 8.3, y: 13.75)
+        let p5 = CGPoint(x: 2.6, y: 8.05)
+        path.move(to: CGPoint(x: 2.6, y: 5.3))
+        path.addArc(tangent1End: p1, tangent2End: p2, radius: 1.55)
+        path.addArc(tangent1End: p2, tangent2End: p3, radius: 1.45)
+        path.addArc(tangent1End: p3, tangent2End: p4, radius: 1.65)
+        path.addArc(tangent1End: p4, tangent2End: p5, radius: 1.65)
+        path.addArc(tangent1End: p5, tangent2End: p1, radius: 1.45)
+        path.closeSubpath()
+        return path
+    }
+
     static func pageOutlinePath() -> Path {
         var path = Path()
         path.move(to: CGPoint(x: 4.5, y: 2.5))
@@ -279,5 +420,119 @@ private extension SidebarGlyph {
         path.addQuadCurve(to: CGPoint(x: 4.5, y: 2.5), control: CGPoint(x: 3.25, y: 2.5))
         path.closeSubpath()
         return path
+    }
+}
+
+/// 左侧栏统一一级目录行（收藏 / 页面 / 本地文件 / 标签）：完全一致的 34pt 高度、13.5pt 字号与 15.5pt Quiet-Line 图标。
+struct SidebarPrimaryHeader<Trailing: View>: View {
+    let title: String
+    let glyph: SidebarGlyph
+    let expanded: Bool
+    let action: () -> Void
+    let trailing: (Bool) -> Trailing
+
+    @ObservedObject private var skins = SkinStore.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+
+    init(_ title: String, glyph: SidebarGlyph, expanded: Bool, action: @escaping () -> Void,
+         @ViewBuilder trailing: @escaping (Bool) -> Trailing) {
+        self.title = title
+        self.glyph = glyph
+        self.expanded = expanded
+        self.action = action
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        let colors = skins.current.colors
+        let shape = RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+        HStack(spacing: 4) {
+            Button(action: action) {
+                HStack(spacing: 9) {
+                    glyph.icon(15.5)
+                        .foregroundStyle(hovered ? colors.ink.color : colors.ink2.color.opacity(0.84))
+                        .frame(width: 16, height: 16)
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(colors.ink.color.opacity(0.94))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+                .frame(height: 33)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(expanded ? "已展开" : "已折叠")
+            .accessibilityAddTraits(.isHeader)
+
+            trailing(hovered)
+
+            Button(action: action) {
+                SidebarDisclosure(expanded: expanded, hovered: hovered)
+                    .frame(width: 16, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 33)
+        .background(shape.fill(hovered ? colors.ink.color.opacity(0.045) : .clear))
+        .contentShape(shape)
+        .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: hovered)
+    }
+}
+
+extension SidebarPrimaryHeader where Trailing == EmptyView {
+    init(_ title: String, glyph: SidebarGlyph, expanded: Bool, action: @escaping () -> Void) {
+        self.init(title, glyph: glyph, expanded: expanded, action: action) { _ in EmptyView() }
+    }
+}
+
+/// 左侧栏统一子级缩进容器（统一 11pt 层级步进，无纵向参考线）。
+struct SidebarChildrenContainer<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            content()
+        }
+        .padding(.leading, 11)
+    }
+}
+
+/// 左侧栏统一折叠箭头。
+struct SidebarDisclosure: View {
+    let expanded: Bool
+    var hovered: Bool = false
+    @ObservedObject private var skins = SkinStore.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        SidebarGlyph.chevronDown.icon(12)
+            .rotationEffect(.degrees(expanded ? 0 : -90))
+            .foregroundStyle(skins.current.colors.ink3.color.opacity(hovered ? 0.92 : 0.72))
+            .frame(width: 14, alignment: .center)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: expanded)
+            .accessibilityHidden(true)
+    }
+}
+
+/// 左侧栏统一空态提示行（位于子级缩进容器内）。
+struct SidebarEmptyRow: View {
+    let text: String
+    @ObservedObject private var skins = SkinStore.shared
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(skins.current.colors.ink3.color.opacity(0.78))
+            .padding(.horizontal, 9)
+            .frame(height: 24, alignment: .leading)
     }
 }

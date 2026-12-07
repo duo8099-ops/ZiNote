@@ -141,8 +141,9 @@ private struct EditorTable {
 
     private func replaceTable(_ table: EditorTable, focusRow: Int, column: Int) {
         let body = typeface?.apply(to: Block.body.attributes) ?? Block.body.attributes
+        let cellTexts = table.values.map { $0.map(\.string) }
         let result = NSMutableAttributedString(attributedString: MarkdownTable.attributed(
-            rowCount: table.values.count, alignments: table.alignments, bodyStyle: body
+            rowCount: table.values.count, alignments: table.alignments, bodyStyle: body, cellTexts: cellTexts
         ) { row, column, style in
             let original = table.values[row][column]
             if original.length == 0 { return NSAttributedString() }
@@ -211,30 +212,215 @@ private struct EditorTable {
         return true
     }
 
+    func copiedTableGrid(from attributed: NSAttributedString) -> [[NSAttributedString]]? {
+        guard attributed.length > 0 else { return nil }
+        let source = attributed.string as NSString
+        var firstTable: NSTextTable?
+        var cellMap: [Int: [Int: NSMutableAttributedString]] = [:]
+        var minRow = Int.max, maxRow = Int.min
+        var minCol = Int.max, maxCol = Int.min
+        var distinctCells = 0
+
+        var offset = 0
+        while offset < attributed.length {
+            let paragraph = source.paragraphRange(for: NSRange(location: offset, length: 0))
+            let style = attributed.attribute(.paragraphStyle, at: offset, effectiveRange: nil) as? NSParagraphStyle
+            if let block = style?.textBlocks.first as? NSTextTableBlock {
+                if firstTable == nil { firstTable = block.table }
+                if block.table === firstTable {
+                    let end = NSMaxRange(paragraph)
+                    let trim = (end > offset && source.character(at: end - 1) == 10) ? 1 : 0
+                    let contentRange = NSRange(location: offset, length: end - offset - trim)
+                    let row = block.startingRow
+                    let col = block.startingColumn
+                    if cellMap[row]?[col] == nil { distinctCells += 1 }
+                    minRow = min(minRow, row)
+                    maxRow = max(maxRow, row)
+                    minCol = min(minCol, col)
+                    maxCol = max(maxCol, col)
+
+                    let piece = strippingTableBlocks(from: attributed.attributedSubstring(from: contentRange))
+                    if piece.string != MarkdownTable.emptyCell {
+                        if let existing = cellMap[row]?[col] {
+                            if existing.length > 0 && piece.length > 0 {
+                                existing.append(NSAttributedString(string: "\u{2028}"))
+                            }
+                            existing.append(piece)
+                        } else {
+                            cellMap[row, default: [:]][col] = NSMutableAttributedString(attributedString: piece)
+                        }
+                    } else if cellMap[row]?[col] == nil {
+                        cellMap[row, default: [:]][col] = NSMutableAttributedString()
+                    }
+                }
+            }
+            offset = NSMaxRange(paragraph)
+        }
+
+        guard distinctCells > 1, minRow <= maxRow, minCol <= maxCol else { return nil }
+        let rowCount = maxRow - minRow + 1
+        let colCount = maxCol - minCol + 1
+        guard rowCount <= 2_000, colCount <= 100 else { return nil }
+        var grid = Array(repeating: Array(repeating: NSAttributedString(), count: colCount), count: rowCount)
+        for r in minRow...maxRow {
+            for c in minCol...maxCol {
+                if let cell = cellMap[r]?[c] {
+                    grid[r - minRow][c - minCol] = cell
+                }
+            }
+        }
+        return grid
+    }
+
+    func copiedTableTSV(from attributed: NSAttributedString) -> String? {
+        guard let grid = copiedTableGrid(from: attributed) else { return nil }
+        return grid.map { row in
+            row.map { cell in
+                cell.string
+                    .replacingOccurrences(of: MarkdownTable.emptyCell, with: "")
+                    .replacingOccurrences(of: "\u{2028}", with: " ")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .replacingOccurrences(of: "\t", with: " ")
+            }.joined(separator: "\t")
+        }.joined(separator: "\n")
+    }
+
+    func strippingTableBlocks(from attributed: NSAttributedString) -> NSAttributedString {
+        guard attributed.length > 0 else { return attributed }
+        let copy = NSMutableAttributedString(attributedString: attributed)
+        let full = NSRange(location: 0, length: copy.length)
+        attributed.enumerateAttribute(.paragraphStyle, in: full) { value, range, _ in
+            guard let style = value as? NSParagraphStyle, !style.textBlocks.isEmpty,
+                  let cleaned = style.mutableCopy() as? NSMutableParagraphStyle else { return }
+            cleaned.textBlocks = []
+            copy.addAttribute(.paragraphStyle, value: cleaned, range: range)
+        }
+        return copy
+    }
+
+    func pasteIntoTable(from board: NSPasteboard) -> Bool {
+        guard let table = editableTable(at: selectedRange().location) else { return false }
+
+        // 1. Rich table blocks from RTFD / RTF (e.g. copied row/range from ZiNote or native macOS apps).
+        for (pbType, docType) in [
+            (NSPasteboard.PasteboardType.rtfd, NSAttributedString.DocumentType.rtfd),
+            (NSPasteboard.PasteboardType.rtf, NSAttributedString.DocumentType.rtf)
+        ] {
+            if let data = board.data(forType: pbType),
+               let decoded = try? NSAttributedString(data: data, options: [.documentType: docType], documentAttributes: nil),
+               let grid = copiedTableGrid(from: decoded) {
+                return applyTableGrid(grid, to: table)
+            }
+        }
+
+        // 2. Rich HTML / Markdown table (e.g. copied from browser, Feishu, Notion, ChatGPT).
+        let preparedArticle = ArticlePaste.prepare(from: board)
+        if let article = preparedArticle, let grid = copiedTableGrid(from: article.text) {
+            return applyTableGrid(grid, to: table)
+        }
+
+        // 3. Plain-text TSV (e.g. copied from Excel / Numbers / TSV).
+        if let text = board.string(forType: .string), pasteTableGrid(text) {
+            return true
+        }
+
+        // 4. Single-cell or non-table paste inside a table cell: strip any nested textBlocks
+        //    and convert hard newlines to soft line breaks so cell boundaries stay intact.
+        let rawContent: NSAttributedString?
+        if let article = preparedArticle {
+            rawContent = article.text
+        } else if let text = board.string(forType: .string) {
+            rawContent = NSAttributedString(string: text)
+        } else {
+            rawContent = nil
+        }
+        guard let rawContent, let storage = textStorage else { return false }
+
+        let target = selectedRange()
+        let sanitized = sanitizedForTableCell(rawContent, at: target.location)
+        let cellContent = table.selected.content
+        let source = storage.string as NSString
+        let effectiveRange: NSRange
+        if target.length == 0,
+           cellContent.length == 1,
+           source.character(at: cellContent.location) == 0x200B {
+            effectiveRange = cellContent
+        } else {
+            effectiveRange = target
+        }
+        replace(effectiveRange, with: sanitized)
+        return true
+    }
+
+    private func applyTableGrid(_ grid: [[NSAttributedString]], to table: EditorTable) -> Bool {
+        let row = table.selected.row
+        let column = table.selected.column
+        let maxGridCols = grid.map(\.count).max() ?? 0
+        let columnCount = max(table.alignments.count, column + maxGridCols)
+        guard !grid.isEmpty, maxGridCols > 0, columnCount <= 100, row + grid.count <= 2_000 else { return false }
+
+        var changed = table
+        let addedColumns = columnCount - table.alignments.count
+        if addedColumns > 0 {
+            changed.alignments += Array(repeating: .left, count: addedColumns)
+            for index in changed.values.indices {
+                changed.values[index] += emptyTableRow(columns: addedColumns)
+            }
+        }
+        while changed.values.count < row + grid.count {
+            changed.values.append(emptyTableRow(columns: columnCount))
+        }
+        for (rowOffset, values) in grid.enumerated() {
+            for (columnOffset, value) in values.enumerated() {
+                let cleaned = NSMutableAttributedString(attributedString: strippingTableBlocks(from: value))
+                typeface?.apply(to: cleaned)
+                changed.values[row + rowOffset][column + columnOffset] = cleaned
+            }
+        }
+        replaceTable(changed, focusRow: row, column: column)
+        return true
+    }
+
+    private func sanitizedForTableCell(_ content: NSAttributedString, at location: Int) -> NSAttributedString {
+        guard let storage = textStorage, storage.length > 0 else { return content }
+        let safeIndex = min(max(0, location), storage.length - 1)
+        let cellAttributes = storage.attributes(at: safeIndex, effectiveRange: nil)
+        let mutable = NSMutableAttributedString(attributedString: strippingTableBlocks(from: content))
+        let ns = mutable.string as NSString
+        var search = NSRange(location: 0, length: ns.length)
+        while search.length > 0 {
+            let found = (mutable.string as NSString).rangeOfCharacter(from: .newlines, options: [], range: search)
+            guard found.location != NSNotFound else { break }
+            let replacement = (found.location == 0 || NSMaxRange(found) == mutable.length) ? "" : "\u{2028}"
+            mutable.replaceCharacters(in: found, with: replacement)
+            let nextStart = found.location + (replacement as NSString).length
+            search = NSRange(location: nextStart, length: mutable.length - nextStart)
+        }
+        let full = NSRange(location: 0, length: mutable.length)
+        if full.length > 0 {
+            if let cellParagraph = cellAttributes[.paragraphStyle] {
+                mutable.addAttribute(.paragraphStyle, value: cellParagraph, range: full)
+            }
+            for key in [NSAttributedString.Key.font, .foregroundColor] {
+                if let fallback = cellAttributes[key] {
+                    mutable.enumerateAttribute(key, in: full) { value, range, _ in
+                        if value == nil { mutable.addAttribute(key, value: fallback, range: range) }
+                    }
+                }
+            }
+            typeface?.apply(to: mutable)
+        }
+        return mutable
+    }
+
     func pasteTableGrid(_ text: String) -> Bool {
         guard let table = editableTable(at: selectedRange().location),
               text.contains("\t"), text.utf8.count <= 1_000_000 else { return false }
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         var lines = normalized.components(separatedBy: "\n")
         if lines.last == "" { lines.removeLast() }
-        let grid = lines.map { $0.components(separatedBy: "\t") }
-        let row = table.selected.row
-        let column = table.selected.column
-        let columnCount = max(table.alignments.count, column + (grid.map(\.count).max() ?? 0))
-        guard !grid.isEmpty, columnCount <= 100, row + grid.count <= 2_000 else { return false }
-
-        var changed = table
-        let addedColumns = columnCount - table.alignments.count
-        changed.alignments += Array(repeating: .left, count: addedColumns)
-        for index in changed.values.indices { changed.values[index] += emptyTableRow(columns: addedColumns) }
-        while changed.values.count < row + grid.count { changed.values.append(emptyTableRow(columns: columnCount)) }
-        for (rowOffset, values) in grid.enumerated() {
-            for (columnOffset, value) in values.enumerated() {
-                changed.values[row + rowOffset][column + columnOffset] = NSAttributedString(string: value)
-            }
-        }
-        replaceTable(changed, focusRow: row, column: column)
-        return true
+        let grid = lines.map { $0.components(separatedBy: "\t").map { NSAttributedString(string: $0) } }
+        return applyTableGrid(grid, to: table)
     }
 
     func appendTableMenu(to menu: NSMenu, at index: Int) {
@@ -248,10 +434,57 @@ private struct EditorTable {
     func showTableAxisMenu(_ axis: TableAxis, for control: LineControl) {
         let hovered = control.line.paragraph.location
         let index = axis == .column ? tableColumnTarget(at: hovered) : hovered
-        guard let menu = tableMenu(at: index, axis: axis) else { return }
-        session?.closeCommands()
+        guard let window else { return }
         let x: CGFloat = axis == .row ? -38 : -20
-        menu.popUp(positioning: nil, at: NSPoint(x: x, y: control.centerY + 10), in: self)
+        let localPoint = NSPoint(x: x, y: control.centerY + 14)
+        let screenPoint = window.convertPoint(toScreen: convert(localPoint, to: nil))
+        showTableAxisMenu(axis, at: index, screenPoint: screenPoint)
+    }
+
+    func showTableAxisMenu(_ axis: TableAxis, at index: Int, screenPoint: CGPoint) {
+        guard let window, let entries = tablePrismMenuEntries(at: index, axis: axis), !entries.isEmpty else { return }
+        session?.closeCommands()
+        PrismMenuController.shared.show(entries: entries, atScreenPoint: screenPoint, in: window)
+    }
+
+    func tablePrismEntries(at index: Int, axis: TableAxis) -> [PrismMenuEntry] {
+        tablePrismMenuEntries(at: index, axis: axis) ?? []
+    }
+
+    private func tablePrismMenuEntries(at index: Int, axis: TableAxis) -> [PrismMenuEntry]? {
+        guard isEditable, let table = editableTable(at: index) else { return nil }
+        func item(_ title: String, _ command: TableCommand, symbol: String? = nil, designGlyph: DesignGlyph? = nil,
+                  enabled: Bool = true, destructive: Bool = false) -> PrismMenuEntry {
+            .item(title: title, symbol: symbol, designGlyph: designGlyph, destructive: destructive, enabled: enabled) { [weak self] in
+                self?.executeTableCommand(command, at: index)
+            }
+        }
+        if axis == .row {
+            return [
+                item("在上方插入行", .rowAbove, symbol: "arrow.up.to.line"),
+                item("在下方插入行", .rowBelow, symbol: "arrow.down.to.line"),
+                .divider,
+                item("上移当前行", .moveRowUp, designGlyph: .cmUp, enabled: table.selected.row > 1),
+                item("下移当前行", .moveRowDown, designGlyph: .cmDown,
+                     enabled: table.selected.row > 0 && table.selected.row + 1 < table.values.count),
+                item("清空当前行", .clearRow, symbol: "eraser"),
+                item("删除当前行", .deleteRow, designGlyph: .cmTrash, enabled: table.values.count > 1, destructive: true)
+            ]
+        }
+        return [
+            item("在左侧插入列", .columnLeft, symbol: "arrow.left.to.line", enabled: table.alignments.count < 100),
+            item("在右侧插入列", .columnRight, symbol: "arrow.right.to.line", enabled: table.alignments.count < 100),
+            .divider,
+            item("左移当前列", .moveColumnLeft, symbol: "arrow.left", enabled: table.selected.column > 0),
+            item("右移当前列", .moveColumnRight, symbol: "arrow.right",
+                 enabled: table.selected.column + 1 < table.alignments.count),
+            item("清空当前列", .clearColumn, symbol: "eraser"),
+            item("删除当前列", .deleteColumn, designGlyph: .cmTrash, enabled: table.alignments.count > 1, destructive: true),
+            .divider,
+            item("当前列左对齐", .alignLeft, designGlyph: .tbAlignLeft),
+            item("当前列居中", .alignCenter, designGlyph: .tbAlignCenter),
+            item("当前列右对齐", .alignRight, designGlyph: .tbAlignRight)
+        ]
     }
 
     func tableColumnTarget(at hovered: Int) -> Int {

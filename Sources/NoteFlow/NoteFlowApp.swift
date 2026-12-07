@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 enum Appearance: String, CaseIterable, Identifiable {
     case system, light, dark
     var id: Self { self }
@@ -13,6 +14,8 @@ enum Appearance: String, CaseIterable, Identifiable {
 
 @MainActor private final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var store: Store?
+    private var workspaceConnected = false
+    private var pendingMarkdownURLs: [URL] = []
     private let quickCapture = QuickCapture()
     private lazy var globalShortcuts = GlobalShortcuts(settings: .shared) { [weak self] command in
         self?.showQuickCapture(command)
@@ -21,6 +24,54 @@ enum Appearance: String, CaseIterable, Identifiable {
     func showQuickCapture(_ command: ShortcutCommand) {
         guard let store else { return }
         quickCapture.show(command, store: store)
+    }
+
+    func connectWorkspace(_ store: Store,
+                          openLibraryInline: @escaping (UUID) -> Void,
+                          openLibraryWindow: @escaping (UUID) -> Void,
+                          openLocalWindow: @escaping (String) -> Void) {
+        self.store = store
+        workspaceConnected = true
+        LocalFiles.shared.resolveLibraryNote = { [weak self] url in
+            self?.store?.visibleMarkdownNoteID(at: url)
+        }
+        LocalFiles.shared.openLibraryInline = openLibraryInline
+        LocalFiles.shared.openLibraryWindow = openLibraryWindow
+        LocalFiles.shared.openLocalWindow = openLocalWindow
+        LocalFiles.shared.bringMainWindowToFront = {
+            NSApp.activate(ignoringOtherApps: true)
+            if let mainWindow = NSApp.windows.first(where: {
+                $0.identifier?.rawValue.contains("main") == true || $0.title == "ZiNote"
+            }) {
+                mainWindow.makeKeyAndOrderFront(nil)
+            }
+        }
+        let urls = pendingMarkdownURLs
+        pendingMarkdownURLs.removeAll()
+        openMarkdownFiles(urls)
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let markdown = urls.filter(LocalFiles.isMarkdown)
+        guard workspaceConnected else {
+            pendingMarkdownURLs.append(contentsOf: markdown)
+            return
+        }
+        openMarkdownFiles(markdown)
+    }
+
+    func chooseMarkdownFiles() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(importedAs: "net.daringfireball.markdown")]
+        panel.allowsMultipleSelection = true
+        panel.begin { [weak self] response in
+            if response == .OK { self?.openMarkdownFiles(panel.urls) }
+        }
+    }
+
+    private func openMarkdownFiles(_ urls: [URL]) {
+        do { try LocalFiles.shared.open(urls) }
+        catch { NSApp.presentError(error) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -37,13 +88,16 @@ enum Appearance: String, CaseIterable, Identifiable {
 
     @objc private func windowDidResignKey(_ notification: Notification) {
         NativeEditor.flushPendingDocuments()
+        LocalFiles.shared.flushAllSessions()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        LocalFiles.shared.flushAllSessions()
         globalShortcuts.stop()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        LocalFiles.shared.flushAllSessions()
         guard let store else { return .terminateNow }
         store.flushEditors()
         guard store.conflict != nil || store.hasUnsavedChanges else { return .terminateNow }
@@ -84,20 +138,23 @@ enum Appearance: String, CaseIterable, Identifiable {
     @State private var sidebarFilterRequest = 0
     @AppStorage("appearance") private var appearance = Appearance.system
     @FocusedValue(\.documentID) private var focusedDocumentID
+    @FocusedValue(\.localDocumentPath) private var focusedLocalDocumentPath
     @FocusedValue(\.plannerPage) private var focusedPlannerPage
 
     private var currentDocumentID: UUID? {
-        guard focusedPlannerPage == nil else { return nil }
-        return focusedDocumentID ?? store.selected
+        guard focusedPlannerPage == nil,
+              focusedLocalDocumentPath == nil,
+              !(NSApp.keyWindow?.windowController?.document is MarkdownFileDocument) else { return nil }
+        return focusedDocumentID ?? (LocalFiles.shared.selectedPath == nil ? store.selected : nil)
     }
 
     var body: some Scene {
         Window("ZiNote", id: "main") {
             WorkspaceView(store: store, planner: store.planner, showSearch: $showSearch,
-                          sidebarFilterRequest: sidebarFilterRequest)
+                          sidebarFilterRequest: sidebarFilterRequest,
+                          connectWorkspace: appDelegate.connectWorkspace)
                 .preferredColorScheme(appearance.scheme ?? skins.current.preferredWorkspaceScheme)
                 .tint(skins.current.colors.accent.color)
-                .onAppear { appDelegate.store = store }
         }
         .defaultSize(width: 1360, height: 860)
         .windowStyle(.hiddenTitleBar)
@@ -108,6 +165,7 @@ enum Appearance: String, CaseIterable, Identifiable {
             }
             CommandGroup(replacing: .newItem) {
                 Button("新建页面") { store.addPageInCurrentGroup() }.keyboardShortcut(shortcuts.keyboardShortcut(.newPage))
+                Button("打开 Markdown…", action: appDelegate.chooseMarkdownFiles).keyboardShortcut("o")
                 ForEach(ShortcutCommand.global) { command in
                     Button(command.title + "…") { appDelegate.showQuickCapture(command) }
                         .keyboardShortcut(shortcuts.globalRegistrationErrors[command] == nil
@@ -115,7 +173,16 @@ enum Appearance: String, CaseIterable, Identifiable {
                 }
             }
             CommandGroup(replacing: .saveItem) {
-                Button("保存笔记") { store.flushEditors() }.keyboardShortcut(shortcuts.keyboardShortcut(.save))
+                Button("保存") {
+                    if let document = NSApp.keyWindow?.windowController?.document as? MarkdownFileDocument {
+                        document.save(nil)
+                    } else if let focusedLocalDocumentPath {
+                        LocalFiles.shared.session(for: focusedLocalDocumentPath)?.flush()
+                    } else {
+                        LocalFiles.shared.flushAllSessions()
+                        store.flushEditors()
+                    }
+                }.keyboardShortcut(shortcuts.keyboardShortcut(.save))
             }
             CommandMenu("页面") {
                 Button(focusedPlannerPage == nil ? "搜索页面" : "搜索任务") { sidebarFilterRequest += 1 }
@@ -161,7 +228,13 @@ enum Appearance: String, CaseIterable, Identifiable {
             DocumentWindow(noteID: noteID, store: store)
                 .onAppear { appDelegate.store = store }
         }
-        .defaultSize(width: 790, height: 640)
+        .defaultSize(width: 900, height: 680)
+        .windowStyle(.hiddenTitleBar)
+
+        WindowGroup("文档", id: LocalDocumentWindow.sceneID, for: String.self) { $path in
+            LocalDocumentWindow(path: path)
+        }
+        .defaultSize(width: 900, height: 680)
         .windowStyle(.hiddenTitleBar)
 
         Settings {

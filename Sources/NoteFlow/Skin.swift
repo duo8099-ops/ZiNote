@@ -172,7 +172,7 @@ struct Skin: Codable, Identifiable {
 
     /// 全局骨架：所有配色共享同一组尺寸与字阶，切肤只换颜色。
     static let sharedMetrics = SkinMetrics(
-        itemRadius: 8, panelRadius: 14, blockRadius: 10, hairlineWidth: 1, pageWidth: 760, pageInset: 40,
+        itemRadius: 8, panelRadius: 14, blockRadius: 10, hairlineWidth: 1, pageWidth: 700, pageInset: 40,
         sidebarItemHeight: 32, sidebarInset: 0, commandRowHeight: 34,
         panelShadow: SkinColor("#0F1422", "#000000", opacity: (0.12, 0.48)), shadowRadius: 20, shadowY: 8,
         controlHeight: 30, stateHover: 0.045, statePress: 0.08, focusRingWidth: 2, focusRingOpacity: 0.28,

@@ -21,10 +21,12 @@ struct WorkspaceView: View {
 
     @ObservedObject var store: Store
     @ObservedObject var planner: PlannerStore
+    @ObservedObject private var localFiles = LocalFiles.shared
     @ObservedObject private var skins = SkinStore.shared
     @Environment(\.openWindow) private var openWindow
     @Binding var showSearch: Bool
     let sidebarFilterRequest: Int
+    let connectWorkspace: (Store, @escaping (UUID) -> Void, @escaping (UUID) -> Void, @escaping (String) -> Void) -> Void
     @State private var sidebarVisible = true
     @State private var windowPinned = false
     @State private var editingWhiteboard: PageRow?
@@ -68,120 +70,8 @@ struct WorkspaceView: View {
     @AppStorage("planner.calendarShowsDocuments") private var calendarShowsDocuments = true
 
     var body: some View {
-        let currentSidebarWidth = CGFloat(min(340, max(Double(SkinMetrics.sidebarMinWidth), sidebarWidth)))
-        let calendarTasks = plannerPage == .calendar && calendarShowsTasks
-            ? planner.tasks.filter { $0.completedAt == nil || calendarShowsCompleted } : []
-        let calendarDocuments = plannerPage == .calendar && calendarShowsDocuments && calendarSnapshotFolder == store.storageFolder
-            ? calendarDocumentsByDay : [:]
-        HStack(spacing: 0) {
-            if sidebarVisible && editingWhiteboard == nil {
-                VStack(spacing: 0) {
-                    sidebarTopBar
-                    sidebarSearchField
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
-                        .padding(.bottom, 16)
-                    if plannerPage == nil {
-                        sidebarScroll
-                    } else if !plannerKeyword.isEmpty {
-                        plannerSearchResults
-                    } else if plannerPage == .tasks {
-                        PlannerSidebar(planner: planner, selectedFilter: plannerFilter,
-                                       selectFilter: { plannerFilter = $0 },
-                                       editList: { plannerListDraft = $0 },
-                                       removeList: { plannerListToDelete = $0 })
-                    } else {
-                        PlannerCalendarSidebar(
-                            date: $calendarDate, mode: $calendarMode, dayOnly: $calendarDayOnly,
-                            showTasks: $calendarShowsTasks, showDocuments: $calendarShowsDocuments,
-                            showCompleted: $calendarShowsCompleted, tasks: calendarTasks,
-                            documentDays: Set(calendarDocuments.keys), recenter: { calendarJumpRequest += 1 },
-                            createTask: { day in
-                                guard planner.isReady else { return }
-                                plannerEditedTask = PlannerTask(due: Calendar.planner.plannerDefaultStart(on: day), timed: true)
-                            }
-                        )
-                    }
-                    sidebarFooter
-                }
-                .frame(width: currentSidebarWidth)
-                .foregroundStyle(skins.current.colors.ink2.color)
-                .background { sidebarBackground }
-                .overlay(alignment: .trailing) {
-                    ZStack(alignment: .trailing) {
-                        if !(plannerPage == nil ? skins.current.insetDocumentWorkspace : skins.current.insetWorkspace) {
-                            skins.current.colors.hairline.color.frame(width: Theme.metrics.hairlineWidth)
-                        }
-                        Color.clear
-                            .frame(width: plannerPage == .calendar ? 10 : 6)
-                            .contentShape(Rectangle())
-                            .gesture(
-                                DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                                    .onChanged { value in
-                                        let base = dragStartWidth ?? currentSidebarWidth
-                                        if dragStartWidth == nil { dragStartWidth = base }
-                                        sidebarWidth = Double(min(340, max(SkinMetrics.sidebarMinWidth, base + value.translation.width)))
-                                    }
-                                    .onEnded { _ in dragStartWidth = nil }
-                            )
-                            .onHover { inside in
-                                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                            }
-                            .onTapGesture(count: 2) { sidebarWidth = Double(SkinMetrics.sidebarWidth) }
-                            .accessibilityLabel("调整侧栏宽度")
-                            .accessibilityValue("\(Int(currentSidebarWidth)) 点")
-                            .accessibilityAdjustableAction { direction in
-                                switch direction {
-                                case .increment: sidebarWidth = Double(min(340, currentSidebarWidth + 16))
-                                case .decrement: sidebarWidth = Double(max(SkinMetrics.sidebarMinWidth, currentSidebarWidth - 16))
-                                @unknown default: break
-                                }
-                            }
-                    }
-                }
-                .sheet(isPresented: $showTrash) { trashSheet }
-            }
-
-            Group {
-                if let plannerPage {
-                    PlannerView(page: plannerPage,
-                                filter: $plannerFilter, listDraft: $plannerListDraft, listToDelete: $plannerListToDelete,
-                                editedTask: $plannerEditedTask,
-                                planner: planner, store: store, sidebarVisible: sidebarVisible,
-                                showSidebar: { sidebarVisible = true }, openNote: openPlannerNote,
-                                date: $calendarDate, calendarMode: $calendarMode, dayOnly: $calendarDayOnly,
-                                showCompleted: $calendarShowsCompleted, showTasks: $calendarShowsTasks,
-                                showDocuments: $calendarShowsDocuments, calendarTasks: calendarTasks,
-                                calendarDocuments: calendarDocuments, calendarJumpRequest: calendarJumpRequest)
-                        .id(store.storageFolder)
-                        .task(id: calendarDocumentRequest) {
-                            await refreshCalendarDocuments()
-                        }
-                } else if let note = store.note(store.selected) {
-                    PageView(note: note, store: store, locationName: locationName(note), searchJump: $searchJump,
-                             editingWhiteboard: $editingWhiteboard,
-                             openLocation: { revealSidebarLocation(for: note) },
-                             chooseParent: { pageToMove = note }, selectTag: { filterTag($0) },
-                             editTags: { tagsNoteID = note.id },
-                             windowPinned: $windowPinned,
-                             sidebarVisible: sidebarVisible,
-                             toggleSidebar: {
-                                 withAnimation(.easeOut(duration: 0.16)) { sidebarVisible.toggle() }
-                             })
-                        .id(note.id)
-                } else {
-                    WorkspaceEmptyState(sidebarVisible: sidebarVisible, toggleSidebar: {
-                        withAnimation(.easeOut(duration: 0.16)) { sidebarVisible.toggle() }
-                    }) {
-                        store.addPageInCurrentGroup()
-                    } importAction: {
-                        showImport = true
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .background(WindowPinning(pinned: windowPinned).frame(width: 0, height: 0))
+        workspaceCore
+            .background(WindowPinning(pinned: windowPinned).frame(width: 0, height: 0))
         .background(PrismWindowChrome().frame(width: 0, height: 0))
         .disabled(showSearch || tagsNoteID != nil)
         .accessibilityHidden(showSearch || tagsNoteID != nil)
@@ -201,7 +91,14 @@ struct WorkspaceView: View {
         }
         .onChange(of: store.selected) { _, _ in
             editingWhiteboard = nil
+            localFiles.clearSelection()
             selectPlannerPage(nil)
+        }
+        .onChange(of: localFiles.selectedPath) { _, path in
+            if path != nil {
+                editingWhiteboard = nil
+                selectPlannerPage(nil)
+            }
         }
         .onChange(of: plannerPage) { _, page in
             if page != nil { editingWhiteboard = nil }
@@ -211,25 +108,7 @@ struct WorkspaceView: View {
                 openSidebarFilter()
             }
         }
-        .overlay {
-            if showSearch {
-                WorkspaceModal(onBackgroundClick: closeSearch) { size in
-                    NoteSearchSheet(notes: store.visibleNotes, recent: store.recentPages, location: searchLocation,
-                                    initialQuery: fullSearchQuery, close: closeSearch, availableSize: size) { result in
-                        pendingSearchResult = result
-                        closeSearch()
-                    }
-                }
-            } else if let tagsNoteID, let note = store.note(tagsNoteID) {
-                WorkspaceModal(onBackgroundClick: nil) { size in
-                    NoteTagsSheet(note: note, existingTags: NoteTags.all(in: store.visibleNotes),
-                                  availableSize: size, close: { self.tagsNoteID = nil }) { tags in
-                        store.update(note.id) { $0.tags = tags.isEmpty ? nil : tags }
-                    }
-                    .id(note.id)
-                }
-            }
-        }
+        .overlay { workspaceModalOverlay }
         .onChange(of: showSearch) { _, visible in
             if visible {
                 tagsNoteID = nil
@@ -245,7 +124,7 @@ struct WorkspaceView: View {
                 pageToMove = nil
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { WorkspaceSaveStatus(store: store) }
+        .safeAreaInset(edge: .bottom, spacing: 0) { workspaceBottomStatus }
         .alert(editingGroup == nil ? "新建分组" : "重命名分组", isPresented: $showGroupEditor) {
             TextField("分组名称", text: $groupName)
             Button("取消", role: .cancel) {}
@@ -271,6 +150,14 @@ struct WorkspaceView: View {
         .frame(minWidth: 850, minHeight: 560)
         .background(skins.current.colors.windowBg.color)
         .tint(skins.current.colors.accent.color)
+        .onAppear {
+            connectWorkspace(
+                store,
+                { openPlannerNote($0) },
+                { openWindow(id: DocumentWindow.sceneID, value: $0) },
+                { openWindow(id: LocalDocumentWindow.sceneID, value: $0) }
+            )
+        }
         .overlay { CommandPaletteLayer(palette: commandPalette) }
         .overlay(alignment: .bottomTrailing) {
             if plannerPage == nil, editingWhiteboard == nil, let action = store.pageUndo, store.error == nil {
@@ -536,9 +423,11 @@ struct WorkspaceView: View {
         }
     }
 
+    @AppStorage("sidebarLocalFilesExpanded") private var localFilesExpanded = true
     private func setSidebarExpanded(_ expanded: Bool) {
         favoritesExpanded = expanded
         pagesExpanded = expanded
+        localFilesExpanded = expanded
         tagsExpanded = expanded
         if expanded {
             store.expanded = Set(store.data.groups.map(\.id))
@@ -558,41 +447,255 @@ struct WorkspaceView: View {
         fullSearchQuery = ""
         guard let result = pendingSearchResult else { return }
         pendingSearchResult = nil
+        localFiles.clearSelection()
         selectPlannerPage(nil)
         store.select(result.id)
         searchJump = result.jump
     }
 
+    private var workspaceCore: some View {
+        let currentSidebarWidth = CGFloat(min(340, max(Double(SkinMetrics.sidebarMinWidth), sidebarWidth)))
+        let calendarTasks = plannerPage == .calendar && calendarShowsTasks
+            ? planner.tasks.filter { $0.completedAt == nil || calendarShowsCompleted } : []
+        let calendarDocuments = plannerPage == .calendar && calendarShowsDocuments && calendarSnapshotFolder == store.storageFolder
+            ? calendarDocumentsByDay : [:]
+        return HStack(spacing: 0) {
+            if sidebarVisible && editingWhiteboard == nil {
+                VStack(spacing: 0) {
+                    sidebarTopBar
+                    sidebarSearchField
+                        .padding(.horizontal, 12)
+                        .padding(.top, 6)
+                        .padding(.bottom, 16)
+                    if plannerPage == nil {
+                        sidebarScroll
+                    } else if !plannerKeyword.isEmpty {
+                        plannerSearchResults
+                    } else if plannerPage == .tasks {
+                        PlannerSidebar(planner: planner, selectedFilter: plannerFilter,
+                                       selectFilter: { plannerFilter = $0 },
+                                       editList: { plannerListDraft = $0 },
+                                       removeList: { plannerListToDelete = $0 })
+                    } else {
+                        PlannerCalendarSidebar(
+                            date: $calendarDate, mode: $calendarMode, dayOnly: $calendarDayOnly,
+                            showTasks: $calendarShowsTasks, showDocuments: $calendarShowsDocuments,
+                            showCompleted: $calendarShowsCompleted, tasks: calendarTasks,
+                            documentDays: Set(calendarDocuments.keys), recenter: { calendarJumpRequest += 1 },
+                            createTask: { day in
+                                guard planner.isReady else { return }
+                                plannerEditedTask = PlannerTask(due: Calendar.planner.plannerDefaultStart(on: day), timed: true)
+                            }
+                        )
+                    }
+                    sidebarFooter
+                }
+                .frame(width: currentSidebarWidth)
+                .foregroundStyle(skins.current.colors.ink2.color)
+                .background { sidebarBackground }
+                .overlay(alignment: .trailing) {
+                    ZStack(alignment: .trailing) {
+                        if !(plannerPage == nil ? skins.current.insetDocumentWorkspace : skins.current.insetWorkspace) {
+                            skins.current.colors.hairline.color.frame(width: Theme.metrics.hairlineWidth)
+                        }
+                        Color.clear
+                            .frame(width: plannerPage == .calendar ? 10 : 6)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                                    .onChanged { value in
+                                        let base = dragStartWidth ?? currentSidebarWidth
+                                        if dragStartWidth == nil { dragStartWidth = base }
+                                        sidebarWidth = Double(min(340, max(SkinMetrics.sidebarMinWidth, base + value.translation.width)))
+                                    }
+                                    .onEnded { _ in dragStartWidth = nil }
+                            )
+                            .onHover { inside in
+                                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                            }
+                            .onTapGesture(count: 2) { sidebarWidth = Double(SkinMetrics.sidebarWidth) }
+                            .accessibilityLabel("调整侧栏宽度")
+                            .accessibilityValue("\(Int(currentSidebarWidth)) 点")
+                            .accessibilityAdjustableAction { direction in
+                                switch direction {
+                                case .increment: sidebarWidth = Double(min(340, currentSidebarWidth + 16))
+                                case .decrement: sidebarWidth = Double(max(SkinMetrics.sidebarMinWidth, currentSidebarWidth - 16))
+                                @unknown default: break
+                                }
+                            }
+                    }
+                }
+                .sheet(isPresented: $showTrash) { trashSheet }
+            }
+
+            Group {
+                if let plannerPage {
+                    PlannerView(page: plannerPage,
+                                filter: $plannerFilter, listDraft: $plannerListDraft, listToDelete: $plannerListToDelete,
+                                editedTask: $plannerEditedTask,
+                                planner: planner, store: store, sidebarVisible: sidebarVisible,
+                                showSidebar: { sidebarVisible = true }, openNote: openPlannerNote,
+                                date: $calendarDate, calendarMode: $calendarMode, dayOnly: $calendarDayOnly,
+                                showCompleted: $calendarShowsCompleted, showTasks: $calendarShowsTasks,
+                                showDocuments: $calendarShowsDocuments, calendarTasks: calendarTasks,
+                                calendarDocuments: calendarDocuments, calendarJumpRequest: calendarJumpRequest)
+                        .id(store.storageFolder)
+                        .task(id: calendarDocumentRequest) {
+                            await refreshCalendarDocuments()
+                        }
+                } else if let session = localFiles.activeSession {
+                    localFilePane(session)
+                } else if let note = store.note(store.selected) {
+                    PageView(note: note, store: store, locationName: locationName(note), searchJump: $searchJump,
+                             editingWhiteboard: $editingWhiteboard,
+                             openLocation: { revealSidebarLocation(for: note) },
+                             chooseParent: { pageToMove = note }, selectTag: { filterTag($0) },
+                             editTags: { tagsNoteID = note.id },
+                             windowPinned: $windowPinned,
+                             sidebarVisible: sidebarVisible,
+                             toggleSidebar: {
+                                 withAnimation(.easeOut(duration: 0.16)) { sidebarVisible.toggle() }
+                             })
+                        .id(note.id)
+                } else {
+                    WorkspaceEmptyState(sidebarVisible: sidebarVisible, toggleSidebar: {
+                        withAnimation(.easeOut(duration: 0.16)) { sidebarVisible.toggle() }
+                    }) {
+                        store.addPageInCurrentGroup()
+                    } importAction: {
+                        showImport = true
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder private var workspaceModalOverlay: some View {
+        if showSearch {
+            WorkspaceModal(onBackgroundClick: closeSearch) { size in
+                NoteSearchSheet(notes: store.visibleNotes, recent: store.recentPages, location: searchLocation,
+                                initialQuery: fullSearchQuery, close: closeSearch, availableSize: size) { result in
+                    pendingSearchResult = result
+                    closeSearch()
+                }
+            }
+        } else if let tagsNoteID, let note = store.note(tagsNoteID) {
+            WorkspaceModal(onBackgroundClick: nil) { size in
+                NoteTagsSheet(note: note, existingTags: NoteTags.all(in: store.visibleNotes),
+                              availableSize: size, close: { self.tagsNoteID = nil }) { tags in
+                    store.update(note.id) { $0.tags = tags.isEmpty ? nil : tags }
+                }
+                .id(note.id)
+            }
+        }
+    }
+
+    private var workspaceBottomStatus: some View {
+        VStack(spacing: 0) {
+            WorkspaceSaveStatus(store: store)
+            if let session = localFiles.activeSession {
+                LocalFileSaveStatus(session: session)
+            }
+        }
+    }
+
+    @ViewBuilder private func localFilePane(_ session: ExternalMarkdownSession) -> some View {
+        if let note = session.store.note(session.store.selected) {
+            PageView(note: note, store: session.store,
+                     locationName: localFiles.breadcrumbLocation(for: session.path),
+                     searchJump: .constant(nil),
+                     editingWhiteboard: $editingWhiteboard,
+                     openLocation: { localFilesExpanded = true },
+                     chooseParent: {}, selectTag: nil, editTags: {},
+                     windowPinned: $windowPinned,
+                     sidebarVisible: sidebarVisible,
+                     toggleSidebar: {
+                         withAnimation(.easeOut(duration: 0.16)) { sidebarVisible.toggle() }
+                     },
+                     externalActions: ExternalPageActions(
+                         url: session.url,
+                         openInWindow: {
+                             session.flush()
+                             openWindow(id: LocalDocumentWindow.sceneID, value: session.path)
+                         },
+                         save: { session.flush() },
+                         revealInFinder: { NSWorkspace.shared.activateFileViewerSelecting([session.url]) },
+                         openRelativeLink: { relative in session.openRelativeLink(relative, inWindow: false) }
+                     ))
+                .id(session.path)
+                .focusedSceneValue(\.localDocumentPath, session.path)
+        }
+    }
+
     private func openPlannerNote(_ id: UUID) {
+        localFiles.clearSelection()
         selectPlannerPage(nil)
         store.select(id)
     }
 
     @ViewBuilder private var sidebarPages: some View {
         let favorites = store.visibleNotes.filter { $0.favorite == true && $0.archived != true }
-        sidebarSection("收藏", expanded: $favoritesExpanded, isFirst: true) {
-            if favorites.isEmpty {
-                sidebarEmptySection("暂无收藏")
-            } else {
-                ForEach(favorites) { note in pageButton(note, depth: 0, expandable: false) }
+        VStack(alignment: .leading, spacing: 1) {
+            SidebarPrimaryHeader("收藏", glyph: .favorites, expanded: favoritesExpanded) {
+                favoritesExpanded.toggle()
             }
-        }
-        sidebarSection("页面", expanded: $pagesExpanded, location: .pages, acceptsPageDrop: true) {
-            ForEach(sidebarTreeRows) { row in
-                switch row {
-                case .group(let group):
-                    sidebarGroupRow(group)
-                case .page(let note, let depth, let expandable):
-                    SidebarPageDropRow(note: note) { id, after in
-                        NativeEditor.flushPendingDocuments()
-                        return store.dropPage(id, beside: note.id, after: after)
-                    } content: {
-                        pageButton(note, depth: depth, expandable: expandable)
-                            .draggable(SidebarPageDrag(id: note.id))
+            if favoritesExpanded {
+                SidebarChildrenContainer {
+                    if favorites.isEmpty {
+                        SidebarEmptyRow("暂无收藏")
+                    } else {
+                        ForEach(favorites) { note in pageButton(note, depth: 0, expandable: false) }
                     }
                 }
             }
         }
+        .padding(.bottom, 2)
+
+        VStack(alignment: .leading, spacing: 1) {
+            SidebarPrimaryHeader("页面", glyph: .pages, expanded: pagesExpanded, action: {
+                pagesExpanded.toggle()
+            }) { hovered in
+                Button {
+                    showArchive = false
+                    selectedTag = nil
+                    closeSidebarFilter()
+                    if store.add() != nil { revealSidebarPages(at: .pages) }
+                } label: {
+                    SidebarGlyph.plus.icon(12)
+                        .foregroundStyle(skins.current.colors.ink3.color)
+                        .frame(width: 22, height: 22)
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(SkinActionStyle(shape: AnyShape(RoundedRectangle(cornerRadius: 6, style: .continuous))))
+                .opacity(hovered ? 1 : 0)
+                .allowsHitTesting(hovered)
+                .help(shortcuts.hint("新建页面", for: .newPage))
+                .accessibilityLabel("在页面中新建")
+            }
+            .id(SidebarLocation.pages)
+            .dropDestination(for: SidebarPageDrag.self) { items, _ in dropPage(items, into: nil) }
+
+            if pagesExpanded {
+                SidebarChildrenContainer {
+                    ForEach(sidebarTreeRows) { row in
+                        switch row {
+                        case .group(let group):
+                            sidebarGroupRow(group)
+                        case .page(let note, let depth, let expandable):
+                            SidebarPageDropRow(note: note) { id, after in
+                                NativeEditor.flushPendingDocuments()
+                                return store.dropPage(id, beside: note.id, after: after)
+                            } content: {
+                                pageButton(note, depth: depth, expandable: expandable)
+                                    .draggable(SidebarPageDrag(id: note.id))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.bottom, 2)
     }
 
     private enum SidebarTreeRow: Identifiable {
@@ -634,21 +737,21 @@ struct WorkspaceView: View {
     private func sidebarGroupRow(_ group: NoteGroup) -> some View {
         let expanded = store.expanded.contains(group.id)
         return Button { toggle(group.id) } label: {
-            HStack(spacing: 9) {
-                SidebarGlyph.folder.icon(15)
-                    .foregroundStyle(skins.current.colors.ink3.color.opacity(0.75))
+            HStack(spacing: 8.5) {
+                SidebarGlyph.folder.icon(14.5)
+                    .foregroundStyle(skins.current.colors.ink3.color.opacity(0.8))
                     .frame(width: 16)
                 Text(group.name)
-                    .font(.system(size: 13.5))
+                    .font(.system(size: 13))
                     .foregroundStyle(skins.current.colors.ink2.color)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                sidebarDisclosure(expanded)
+                SidebarDisclosure(expanded: expanded)
             }
-            .frame(height: 34)
+            .frame(height: 31)
             .contentShape(Rectangle())
         }
-        .buttonStyle(SkinActionStyle(shape: AnyShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))))
+        .buttonStyle(.plain)
         .modifier(SidebarItem())
         .accessibilityValue(expanded ? "已展开" : "已折叠")
         .contextMenu {
@@ -670,41 +773,7 @@ struct WorkspaceView: View {
         return store.move(item.id, to: group)
     }
 
-    private func sidebarSection<Content: View>(_ title: String, expanded: Binding<Bool>, location: SidebarLocation? = nil,
-                                               acceptsPageDrop: Bool = false, isFirst: Bool = false,
-                                               @ViewBuilder content: () -> Content) -> some View {
-        Section {
-            if expanded.wrappedValue { content() }
-        } header: {
-            let heading = Button {
-                expanded.wrappedValue.toggle()
-            } label: {
-                sidebarSection(title, expanded: expanded.wrappedValue, isFirst: isFirst)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
-            .accessibilityValue(expanded.wrappedValue ? "已展开" : "已折叠")
-            if let location, acceptsPageDrop {
-                heading.id(location)
-                    .dropDestination(for: SidebarPageDrag.self) { items, _ in dropPage(items, into: nil) }
-            } else if let location {
-                heading.id(location)
-            } else {
-                heading
-            }
-        }
-    }
-
-    private func sidebarEmptySection(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 12))
-            .foregroundStyle(skins.current.colors.ink3.color)
-            .padding(.horizontal, 8)
-            .frame(height: 26)
-    }
-
-    private func sidebarSection(_ title: String, count: Int? = nil, expanded: Bool? = nil, isFirst: Bool = false) -> some View {
+    private func sidebarSection(_ title: String, count: Int? = nil) -> some View {
         HStack(spacing: 6) {
             Text(title)
             if let count {
@@ -713,24 +782,14 @@ struct WorkspaceView: View {
                     .foregroundStyle(skins.current.colors.ink3.color)
             }
             Spacer(minLength: 0)
-            if let expanded {
-                sidebarDisclosure(expanded)
-            }
         }
             .font(.system(size: SkinMetrics.sectionFont, weight: .semibold))
             .tracking(0.4)
             .foregroundStyle(skins.current.colors.ink3.color)
             .padding(.horizontal, 8)
-            .padding(.top, isFirst ? 2 : 20)
+            .padding(.top, 6)
             .padding(.bottom, 6)
             .accessibilityAddTraits(.isHeader)
-    }
-
-    private func sidebarDisclosure(_ expanded: Bool) -> some View {
-        (expanded ? SidebarGlyph.chevronDown : SidebarGlyph.chevronRight).icon(12.5)
-            .foregroundStyle(skins.current.colors.ink3.color.opacity(0.75))
-            .frame(width: 14, alignment: .trailing)
-            .accessibilityHidden(true)
     }
 
     private var trashSheet: some View {
@@ -814,53 +873,41 @@ struct WorkspaceView: View {
         } else {
             sidebarPages
             let tags = NoteTags.all(in: store.visibleNotes)
-            skins.current.colors.hairline.color
-                .frame(height: 1)
-                .padding(.horizontal, 8)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-            Button { tagsExpanded.toggle() } label: {
-                HStack(spacing: 9) {
-                    SidebarGlyph.tag.icon(15)
-                        .foregroundStyle(skins.current.colors.ink3.color.opacity(0.75))
-                        .frame(width: 16)
-                    Text("标签")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(skins.current.colors.ink2.color)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    sidebarDisclosure(tagsExpanded)
+            VStack(alignment: .leading, spacing: 1) {
+                SidebarPrimaryHeader("标签", glyph: .tag, expanded: tagsExpanded) {
+                    tagsExpanded.toggle()
                 }
-                .frame(height: 34)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(SkinActionStyle(shape: AnyShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))))
-            .modifier(SidebarItem())
-            .accessibilityLabel("标签")
-            .accessibilityValue(tagsExpanded ? "已展开" : "已折叠")
-            if tagsExpanded {
-                if tags.isEmpty { sidebarEmptySection("暂无标签") }
-                ForEach(tags, id: \.self) { tag in
-                    Button { filterTag(tag) } label: {
-                        HStack(spacing: 9) {
-                            SidebarGlyph.tag.icon(14)
-                                .foregroundStyle(skins.current.colors.ink3.color.opacity(0.72))
-                                .frame(width: 16)
-                            Text(tag)
-                                .font(.system(size: 13.5))
-                                .foregroundStyle(skins.current.colors.ink2.color)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
+                if tagsExpanded {
+                    SidebarChildrenContainer {
+                        if tags.isEmpty {
+                            SidebarEmptyRow("暂无标签")
+                        } else {
+                            ForEach(tags, id: \.self) { tag in
+                                Button { filterTag(tag) } label: {
+                                    HStack(spacing: 8.5) {
+                                        SidebarGlyph.hash.icon(13.5)
+                                            .foregroundStyle(skins.current.colors.ink3.color.opacity(0.78))
+                                            .frame(width: 16)
+                                        Text(tag)
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(skins.current.colors.ink2.color)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 4)
+                                    }
+                                    .frame(height: 31)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(SkinActionStyle(shape: AnyShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))))
+                                .modifier(SidebarItem())
+                                .help("查看带有标签「\(tag)」的笔记")
+                            }
                         }
-                        .padding(.leading, 17)
-                        .frame(height: 34)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(SkinActionStyle(shape: AnyShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))))
-                    .modifier(SidebarItem())
-                    .help("查看带有标签「\(tag)」的笔记")
                 }
             }
+            .padding(.bottom, 2)
+            LocalFilesSidebar(isPlannerActive: plannerPage != nil)
+                .padding(.bottom, 2)
         }
     }
 
@@ -1104,7 +1151,7 @@ struct WorkspaceView: View {
 
     func pageButton(_ note: Note, depth: Int, expandable: Bool, skin: Skin? = nil) -> some View {
         SidebarPageRow(note: note, depth: depth, expandable: expandable, skin: skin ?? skins.current,
-                       store: store, selected: plannerPage == nil && store.selected == note.id,
+                       store: store, selected: plannerPage == nil && localFiles.selectedPath == nil && store.selected == note.id,
                        expanded: store.expanded.contains(note.id),
                        onSelect: { openPlannerNote(note.id) },
                        onOpenWindow: {
@@ -1142,18 +1189,18 @@ private struct SidebarPageRow: View {
             : colors.ink3.color.opacity(hovered ? 0.95 : 0.72)
         let showsControls = hovered || focusedControl != nil
         Button(action: onSelect) {
-            HStack(spacing: 9) {
-                (selected ? SidebarGlyph.pageActive : SidebarGlyph.page).icon(15)
+            HStack(spacing: 8.5) {
+                (selected ? SidebarGlyph.pageActive : SidebarGlyph.page).icon(14.5)
                     .foregroundStyle(markerColor)
                     .frame(width: 16)
                 Text(note.name)
-                    .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? colors.ink.color : colors.ink2.color)
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.leading, CGFloat(min(6, depth)) * 17)
-            .frame(height: 34)
+            .padding(.leading, CGFloat(min(6, depth)) * 11)
+            .frame(height: 31)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1213,7 +1260,7 @@ private struct SidebarPageRow: View {
     }
 }
 
-private struct SidebarItem: ViewModifier {
+struct SidebarItem: ViewModifier {
     @ObservedObject private var skins = SkinStore.shared
     var selected = false
     /// 行自己已经跟踪了悬停时传进来，省掉一层重复的 hit test。
@@ -1228,7 +1275,7 @@ private struct SidebarItem: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: 8.5, style: .continuous)
         content
             .padding(.horizontal, 9)
-            .frame(minHeight: 34)
+            .frame(minHeight: 31)
             .foregroundStyle(selected ? skin.colors.ink.color : skin.colors.ink2.color)
             .background {
                 shape
@@ -1353,6 +1400,8 @@ struct PageView: View {
     @Binding var windowPinned: Bool
     var sidebarVisible: Bool = true
     var toggleSidebar: (() -> Void)? = nil
+    var finishExternalEditing: (() -> Void)? = nil
+    var externalActions: ExternalPageActions? = nil
     @ObservedObject private var skins = SkinStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("widePages") private var widePages = false
@@ -1543,9 +1592,9 @@ struct PageView: View {
 
     private static let documentTopInset: CGFloat = 42
     private static let outlineInset: CGFloat = 16
-    private static let outlineGap: CGFloat = 12
+    private static let outlineGap: CGFloat = 16
     private static let readingPaneMargin: CGFloat = 22
-    private static let standardEditorWidth: CGFloat = 560
+    private static let standardEditorWidth: CGFloat = 700
     private static let toolbarLeadingInset: CGFloat = 4
     private static let toolbarTrailingInset: CGFloat = 2
 
@@ -1558,11 +1607,21 @@ struct PageView: View {
                 let outlineWidth = min(OutlineRail.panelWidth, viewport.size.width * 0.35)
                 let dockWidth = outlinePinned ? Self.outlineInset + outlineWidth + Self.outlineGap : 0
                 let editorViewport = CGSize(width: max(0, viewport.size.width - dockWidth), height: viewport.size.height)
-                let outlineGutter: CGFloat = outlinePinned || outlineEntries.isEmpty ? 0 : Self.outlineInset + OutlineRail.laneWidth + Self.outlineGap
-                let gutter = Self.readingPaneMargin + outlineGutter
-                let documentWidth = min(pageWidth, max(0, editorViewport.width - 2 * gutter))
-                pageScrollView(viewport: editorViewport, documentWidth: documentWidth, folds: folds)
-                    .padding(.leading, dockWidth)
+                let outlineBand: CGFloat = outlinePinned || outlineEntries.isEmpty
+                    ? 0
+                    : Self.outlineInset + OutlineRail.laneWidth
+                let readingWidth = max(0, editorViewport.width - outlineBand)
+                let sideMargin: CGFloat = readingWidth < 600 ? 16 : Self.readingPaneMargin
+                let minLeftGap = EditorCell.gutterWidth + (outlineBand > 0 ? Self.outlineGap : max(0, sideMargin - 14))
+                let symmetricMax = max(0, readingWidth - 2 * minLeftGap)
+                let asymmetricMax = max(0, readingWidth - minLeftGap - sideMargin)
+                let useAsymmetric = symmetricMax < min(pageWidth, 440)
+                let documentWidth = min(pageWidth, useAsymmetric ? asymmetricMax : symmetricMax)
+                let extraLeft: CGFloat = useAsymmetric ? max(0, minLeftGap - sideMargin) : 0
+                let contentWidth = max(0, readingWidth - extraLeft)
+                pageScrollView(viewport: CGSize(width: contentWidth, height: editorViewport.height),
+                               documentWidth: documentWidth, folds: folds)
+                    .padding(.leading, dockWidth + outlineBand + extraLeft)
                     .overlay(alignment: outlinePinned ? .topLeading : .leading) {
                         if outlinePinned || !outlineEntries.isEmpty {
                             OutlineRail(entries: outlineEntries,
@@ -1584,13 +1643,12 @@ struct PageView: View {
                                         onDismiss: noteTyping,
                                         onJump: jump)
                                 .padding(.top, outlinePinned ? Self.documentTopInset : 0)
-                                .padding(.leading, Self.outlineInset + (outlinePinned ? 0 : Self.readingPaneMargin))
+                                .padding(.leading, Self.outlineInset)
                                 .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: outlineHovered)
                         }
                     }
             }
         }
-        .padding(.bottom, 18)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -1672,7 +1730,7 @@ struct PageView: View {
         let visibleRows = rows.filter { !folds.hiddenRows.contains($0.id) }
         return ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    pageHeader
+                    if !store.isExternal { pageHeader }
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(rows) { row in
                             let hidden = folds.hiddenRows.contains(row.id)
@@ -1783,7 +1841,7 @@ struct PageView: View {
                 .frame(width: documentWidth, alignment: .leading)
                 .coordinateSpace(name: "pageBody")
                 .padding(.top, Self.documentTopInset)
-                .padding(.bottom, children.isEmpty ? 0 : 30)
+                .padding(.bottom, children.isEmpty ? 28 : 44)
                 .frame(width: viewport.width, alignment: .top)
                 .id(note.id)
                 .background {
@@ -1825,6 +1883,22 @@ struct PageView: View {
 
     private var pageMoreMenu: some View {
         PageMoreMenu {
+            if let externalActions {
+                var items: [PrismMenuEntry] = [WindowPinning.menuEntry($windowPinned)]
+                if let openInWindow = externalActions.openInWindow {
+                    items.append(.item(title: "在独立窗口中打开", designGlyph: .cmWindow, action: openInWindow))
+                }
+                items.append(.item(title: "复制文件路径", symbol: "doc.on.doc") {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(externalActions.url.path, forType: .string)
+                })
+                items.append(.item(title: "在访达中显示", symbol: "folder", action: externalActions.revealInFinder))
+                items.append(.divider)
+                items.append(.item(title: "保存", symbol: "square.and.arrow.down",
+                                   keyEquivalent: "s", modifiers: [.command], action: externalActions.save))
+                return items
+            }
             var items: [PrismMenuEntry] = [WindowPinning.menuEntry($windowPinned), .divider]
             items.append(.item(title: "编辑标签…", symbol: "tag", action: editTags))
             if !parentPages.isEmpty {
@@ -1959,40 +2033,16 @@ struct PageView: View {
 
             Spacer(minLength: 8)
 
-            if let tableEditor {
-                HStack(spacing: 6) {
-                    Button {
-                        tableEditor.executeTableCommand(.rowBelow)
-                    } label: {
-                        HStack(spacing: 4) {
-                            WorkspaceGlyph.row.icon(13)
-                            Text("加行")
-                        }
-                    }
-                    .buttonStyle(PrismButtonStyle(height: 26, horizontalPadding: 9, fontSize: 11.5))
-                    .help("在当前行下方插入行（⌥⇧↓）")
-                    .accessibilityLabel("加行")
-
-                    Button {
-                        tableEditor.executeTableCommand(.columnRight)
-                    } label: {
-                        HStack(spacing: 4) {
-                            WorkspaceGlyph.column.icon(13)
-                            Text("加列")
-                        }
-                    }
-                    .buttonStyle(PrismButtonStyle(height: 26, horizontalPadding: 9, fontSize: 11.5))
-                    .help("在当前列右侧插入列（⌥⇧→）")
-                    .accessibilityLabel("加列")
-                    .disabled(tableColumnCount >= 100)
-                }
-                .padding(.trailing, 4)
-            }
-
             HStack(spacing: 8) {
                 assistantButton
-                favoriteButton
-                pageMoreMenu
+                if let finishExternalEditing {
+                    Button("完成编辑", action: finishExternalEditing)
+                } else if externalActions != nil {
+                    pageMoreMenu
+                } else {
+                    favoriteButton
+                    pageMoreMenu
+                }
             }
         }
         .padding(.leading, needsTrafficClearance ? 78 : 20)
@@ -2152,6 +2202,7 @@ struct PageView: View {
         let minimumHeight: CGFloat = single && isLastRow && children.isEmpty
             ? max(0, height - Self.documentTopInset - lastRowTop) : 0
         return EditorCell(cell: cell, formatBrush: formatBrush, focusOnMount: focusedCell == cell.id, permitsColumns: single,
+                          immediateSnapshot: store.isExternal,
                           bottomWritingSpace: bottomSpace,
                           minimumWritingHeight: minimumHeight,
                           fillsBlankSpace: !single || bottomSpace > 0,
@@ -2162,6 +2213,7 @@ struct PageView: View {
                           },
                           showImage: { image = ImagePreview(image: $0) },
                           openPage: navigate,
+                          openExternalLink: externalActions?.openRelativeLink,
                           createPage: { store.add(parent: note.id, select: false) },
                           insertWhiteboard: { board, left, right in
                               insertWhiteboard(board, at: row.id, left: left, right: right)
@@ -2183,6 +2235,7 @@ struct PageView: View {
                           didBlur: { if lastEditedCell == cell.id { editorFocused = false } },
                           tableContextChanged: updateTableToolbar,
                           createPlannerTasks: { items in
+                              guard !store.isExternal else { return }
                               let planner = store.planner
                               planner.ensureLoaded(from: store.storageFolder)
                               guard let count = planner.addChecklistItems(items, from: note.id) else {

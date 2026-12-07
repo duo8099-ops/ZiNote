@@ -105,7 +105,7 @@ struct WorkspaceData: Codable {
     let planner = PlannerStore()
     @Published private(set) var data: WorkspaceData
     @Published var selected: UUID? {
-        didSet { UserDefaults.standard.set(selected?.uuidString, forKey: Self.lastPageKey) }
+        didSet { if !isExternal { UserDefaults.standard.set(selected?.uuidString, forKey: Self.lastPageKey) } }
     }
     @Published private(set) var error: String?
     @Published private(set) var conflict: MarkdownConflict?
@@ -141,6 +141,22 @@ struct WorkspaceData: Codable {
     private static let pathKey = "noteFlow.storagePath"
     private var scopedFolder: URL?
     private var library: MarkdownLibrary
+    private var externalEdit: (() -> Void)?
+    var isExternal: Bool { externalEdit != nil }
+
+    init(external note: Note, directory: URL, onEdit: @escaping () -> Void) {
+        storageFolder = directory
+        library = MarkdownLibrary(directory: directory)
+        data = WorkspaceData(notes: [note])
+        selected = note.id
+        externalEdit = onEdit
+    }
+
+    func reloadExternal(_ note: Note) {
+        guard isExternal else { return }
+        data = WorkspaceData(notes: [note])
+        selected = note.id
+    }
 
     init() {
         let bookmark = UserDefaults.standard.data(forKey: Self.bookmarkKey)
@@ -275,10 +291,15 @@ struct WorkspaceData: Codable {
 
     func modificationDate(for id: UUID) -> Date? { library.modificationDate(for: id) }
 
+    func visibleMarkdownNoteID(at url: URL) -> UUID? {
+        guard let id = library.noteID(at: url), visibleNotes.contains(where: { $0.id == id }) else { return nil }
+        return id
+    }
+
     func calendarDocumentIDs() async -> [Date: [UUID]] { await library.calendarDocumentIDs() }
 
     @discardableResult func add(parent: UUID? = nil, group: UUID? = nil, select: Bool = true) -> UUID? {
-        guard !readFailed else { return nil }
+        guard !readFailed, !isExternal else { return nil }
         let note = Note(rows: [PageRow()], parentID: parent, groupID: group)
         data.notes.append(note)
         if let parent { expanded.insert(parent) }
@@ -504,6 +525,14 @@ struct WorkspaceData: Codable {
 
     func update(_ id: UUID, _ change: (inout Note) -> Void) {
         guard let index = data.notes.firstIndex(where: { $0.id == id }) else { return }
+        if let externalEdit {
+            var note = data.notes[index]
+            change(&note)
+            guard note != data.notes[index] else { return }
+            data.notes[index] = note
+            externalEdit()
+            return
+        }
         let title = data.notes[index].title
         change(&data.notes[index])
         if data.notes[index].title != title { pageLinkTitlesChanged = true }
@@ -514,7 +543,7 @@ struct WorkspaceData: Codable {
         }
     }
 
-    var hasUnsavedChanges: Bool { !readFailed && library.hasPendingChanges(data) }
+    var hasUnsavedChanges: Bool { !isExternal && !readFailed && library.hasPendingChanges(data) }
 
     func flushEditors() {
         NativeEditor.flushPendingDocuments()
@@ -525,7 +554,7 @@ struct WorkspaceData: Codable {
     func flush() {
         pendingSave?.cancel()
         pendingSave = nil
-        guard !readFailed else { return }
+        guard !readFailed, !isExternal else { return }
         defer { calendarDocumentRevision &+= 1 }
         refreshPageLinkTitles()
         do {

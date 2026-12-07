@@ -100,34 +100,47 @@ struct MarkdownTable {
 
     func attributed(bodyStyle: [NSAttributedString.Key: Any],
                     decode: (String, [NSAttributedString.Key: Any]) -> NSAttributedString) -> NSAttributedString {
-        Self.attributed(rowCount: rows.count, alignments: alignments, bodyStyle: bodyStyle) { row, column, style in
+        Self.attributed(rowCount: rows.count, alignments: alignments, bodyStyle: bodyStyle, cellTexts: rows) { row, column, style in
             decode(rows[row][column], style)
         }
     }
 
     static func attributed(rowCount: Int, alignments: [NSTextAlignment],
                            bodyStyle: [NSAttributedString.Key: Any],
+                           cellTexts: [[String]]? = nil,
                            content: (Int, Int, [NSAttributedString.Key: Any]) -> NSAttributedString) -> NSAttributedString {
+        let columnCount = max(1, alignments.count)
+        let widths = columnPercentages(for: cellTexts ?? [], columnCount: columnCount)
         let table = NSTextTable()
-        table.numberOfColumns = alignments.count
+        table.numberOfColumns = columnCount
         table.layoutAlgorithm = .fixedLayoutAlgorithm
         table.collapsesBorders = true
+        table.setContentWidth(100, type: .percentageValueType)
+
+        let horizontalPadding: CGFloat = columnCount >= 4 ? 6 : 8
+        let verticalPadding: CGFloat = 6
         let result = NSMutableAttributedString()
         for rowIndex in 0..<rowCount {
             for columnIndex in alignments.indices {
                 let block = NSTextTableBlock(table: table, startingRow: rowIndex, rowSpan: 1, startingColumn: columnIndex, columnSpan: 1)
-                block.setContentWidth(100 / CGFloat(alignments.count), type: .percentageValueType)
-                block.setWidth(8, type: .absoluteValueType, for: .padding)
+                block.setValue(widths[columnIndex], type: .percentageValueType, for: .width)
+                block.setWidth(horizontalPadding, type: .absoluteValueType, for: .padding, edge: .minX)
+                block.setWidth(horizontalPadding, type: .absoluteValueType, for: .padding, edge: .maxX)
+                block.setWidth(verticalPadding, type: .absoluteValueType, for: .padding, edge: .minY)
+                block.setWidth(verticalPadding, type: .absoluteValueType, for: .padding, edge: .maxY)
                 block.setWidth(1, type: .absoluteValueType, for: .border)
                 block.setBorderColor(Theme.colors.hairline.nsColor())
                 if rowIndex == 0 { block.backgroundColor = Theme.colors.raised.nsColor() }
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.textBlocks = [block]
                 paragraph.alignment = alignments[columnIndex]
+                paragraph.lineSpacing = 2.5
                 var style = bodyStyle
                 style[.paragraphStyle] = paragraph
-                if rowIndex == 0, let font = style[.font] as? NSFont {
-                    style[.font] = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+                if let font = style[.font] as? NSFont {
+                    let tableSize = max(13, font.pointSize - 1.5)
+                    let sized = NSFontManager.shared.convert(font, toSize: tableSize)
+                    style[.font] = rowIndex == 0 ? NSFontManager.shared.convert(sized, toHaveTrait: .boldFontMask) : sized
                 }
                 let cell = content(rowIndex, columnIndex, style)
                 result.append(cell.length > 0 ? cell : NSAttributedString(string: emptyCell, attributes: style))
@@ -137,6 +150,81 @@ struct MarkdownTable {
             }
         }
         return result
+    }
+
+    private static func visualWidth(of text: String) -> CGFloat {
+        let stripped = text
+            .replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var total: CGFloat = 0
+        for scalar in stripped.unicodeScalars {
+            total += scalar.value >= 0x2E80 ? 1.75 : 1.0
+        }
+        return total
+    }
+
+    private static func columnPercentages(for rows: [[String]], columnCount: Int) -> [CGFloat] {
+        guard columnCount > 1 else { return [100] }
+        guard !rows.isEmpty else {
+            return Array(repeating: 100 / CGFloat(columnCount), count: columnCount)
+        }
+        var scores: [CGFloat] = []
+        var hasContent = false
+        for column in 0..<columnCount {
+            let headerWidth = rows.first.flatMap { column < $0.count ? visualWidth(of: $0[column]) : 0 } ?? 0
+            let bodyWidths = rows.dropFirst().map { column < $0.count ? visualWidth(of: $0[column]) : 0 }.sorted()
+            let bodyRepresentative: CGFloat
+            if bodyWidths.isEmpty {
+                bodyRepresentative = headerWidth
+            } else {
+                let p85 = bodyWidths[min(bodyWidths.count - 1, Int(Double(bodyWidths.count - 1) * 0.85))]
+                let average = bodyWidths.reduce(0, +) / CGFloat(bodyWidths.count)
+                bodyRepresentative = max(p85, average)
+            }
+            let representative = max(headerWidth, bodyRepresentative)
+            if representative > 0 { hasContent = true }
+            scores.append(representative > 0 ? pow(representative + 2, 0.68) : 1)
+        }
+        guard hasContent else {
+            return Array(repeating: 100 / CGFloat(columnCount), count: columnCount)
+        }
+        let total = scores.reduce(0, +)
+        guard total > 0 else {
+            return Array(repeating: 100 / CGFloat(columnCount), count: columnCount)
+        }
+
+        var percentages = scores.map { ($0 / total) * 100 }
+        let minPct: CGFloat = min(100 / CGFloat(columnCount), max(12.5, 62 / CGFloat(columnCount)))
+        let maxPct: CGFloat = columnCount == 2 ? 76 : max(38, 100 - minPct * CGFloat(columnCount - 1))
+
+        for _ in 0..<6 {
+            var clamped = false
+            var fixed = Set<Int>()
+            for index in percentages.indices {
+                if percentages[index] < minPct {
+                    percentages[index] = minPct
+                    fixed.insert(index)
+                    clamped = true
+                } else if percentages[index] > maxPct {
+                    percentages[index] = maxPct
+                    fixed.insert(index)
+                    clamped = true
+                }
+            }
+            let diff = 100 - percentages.reduce(0, +)
+            if abs(diff) < 0.01 { break }
+            let free = percentages.indices.filter { !fixed.contains($0) }
+            guard !free.isEmpty else { break }
+            let freeSum = free.reduce(0) { $0 + percentages[$1] }
+            for index in free {
+                percentages[index] += diff * (freeSum > 0 ? percentages[index] / freeSum : 1 / CGFloat(free.count))
+            }
+            if !clamped { break }
+        }
+        let finalSum = percentages.reduce(0, +)
+        return finalSum > 0 ? percentages.map { $0 * 100 / finalSum } : Array(repeating: 100 / CGFloat(columnCount), count: columnCount)
     }
 }
 
@@ -156,6 +244,8 @@ struct MarkdownSemanticRun: Codable, Equatable {
     let assistantBox: String?
     let assistantReplyFormat: String?
     let bodyStyle: Bool?
+    let imageSource: URL?
+    let imageAlternative: String?
 
     init?(attributes: [NSAttributedString.Key: Any], range: NSRange) {
         self.range = range
@@ -165,10 +255,13 @@ struct MarkdownSemanticRun: Codable, Equatable {
         footnoteReference = attributes[.markdownFootnoteReference] as? String
         footnoteDefinition = attributes[.markdownFootnoteDefinition] as? String
         bodyStyle = attributes[.markdownBodyStyle] as? Bool
+        imageSource = attributes[ArticlePaste.imageSource] as? URL
+        imageAlternative = attributes[.markdownImageAlternative] as? String
         let level = (attributes[.paragraphStyle] as? NSParagraphStyle)?.headerLevel ?? 0
         headingLevel = (1...6).contains(level) ? level : nil
         if codeLanguage == nil && footnoteReference == nil && footnoteDefinition == nil
-            && headingLevel == nil && assistantBox == nil && assistantReplyFormat == nil && bodyStyle == nil { return nil }
+            && headingLevel == nil && assistantBox == nil && assistantReplyFormat == nil && bodyStyle == nil
+            && imageSource == nil && imageAlternative == nil { return nil }
     }
 
     func restore(in text: NSMutableAttributedString) {
@@ -186,6 +279,8 @@ struct MarkdownSemanticRun: Codable, Equatable {
         if let footnoteReference { text.addAttribute(.markdownFootnoteReference, value: footnoteReference, range: range) }
         if let footnoteDefinition { text.addAttribute(.markdownFootnoteDefinition, value: footnoteDefinition, range: range) }
         if bodyStyle == true { text.addAttribute(.markdownBodyStyle, value: true, range: range) }
+        if let imageSource { text.addAttribute(ArticlePaste.imageSource, value: imageSource, range: range) }
+        if let imageAlternative { text.addAttribute(.markdownImageAlternative, value: imageAlternative, range: range) }
         if let headingLevel, (1...6).contains(headingLevel) {
             var paragraphs: [(NSRange, NSMutableParagraphStyle)] = []
             text.enumerateAttribute(.paragraphStyle, in: range) { value, span, _ in

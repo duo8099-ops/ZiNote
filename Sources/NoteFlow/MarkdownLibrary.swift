@@ -1,6 +1,10 @@
 import AppKit
 import CryptoKit
 
+extension NSAttributedString.Key {
+    static let markdownImageAlternative = Self("noteflow.markdownImageAlternative")
+}
+
 struct StorageLocationError: LocalizedError {
     let message: String
     init(_ message: String) { self.message = message }
@@ -87,6 +91,13 @@ struct MarkdownConflict: LocalizedError {
     func modificationDate(for id: UUID) -> Date? {
         guard let url = entries[id]?.url else { return nil }
         return (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    func noteID(at url: URL) -> UUID? {
+        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+        return entries.values.first {
+            $0.url.resolvingSymlinksInPath().standardizedFileURL.path == path
+        }?.note.id
     }
 
     func calendarDocumentIDs() async -> [Date: [UUID]] {
@@ -425,13 +436,18 @@ struct MarkdownConflict: LocalizedError {
         try manager.moveItem(at: scratch, to: target)
     }
 
-    static func encode(_ rows: [PageRow], noteID: UUID, in directory: URL) throws -> String {
+    private static let inlineWhiteboard = "<!-- noteflow:inline-whiteboard "
+
+    static func encode(_ rows: [PageRow], noteID: UUID, in directory: URL, inlineAssets: Bool = false) throws -> String {
         try rows.map { row in
             if let code = row.codeBlock { return code.markdown }
             if let board = row.whiteboard {
+                if inlineAssets {
+                    return inlineWhiteboard + (try JSONEncoder().encode(board)).base64EncodedString() + " -->"
+                }
                 return try encodeWhiteboard(board, rowID: row.id, noteID: noteID, in: directory)
             }
-            let cells = try row.cells.map { try encodeText($0.attributed, noteID: noteID, in: directory) }
+            let cells = try row.cells.map { try encodeText($0.attributed, noteID: noteID, in: directory, inlineAssets: inlineAssets) }
             if cells.count == 1 { return cells[0] }
             return columns + "\n" + cells.joined(separator: "\n" + column + "\n") + "\n" + end
         }.joined(separator: "\n")
@@ -457,6 +473,11 @@ struct MarkdownConflict: LocalizedError {
     }
 
     private static func decodeWhiteboard(_ line: String, in directory: URL) -> PageRow? {
+        if line.hasPrefix(inlineWhiteboard), line.hasSuffix(" -->"),
+           let data = Data(base64Encoded: String(line.dropFirst(inlineWhiteboard.count).dropLast(4))),
+           let board = try? JSONDecoder().decode(Whiteboard.self, from: data) {
+            return PageRow(cells: [], whiteboard: board)
+        }
         let prefix = "![白板]("
         guard line.hasPrefix(prefix), line.hasSuffix(".png)") else { return nil }
         let stem = String(line.dropFirst(prefix.count).dropLast(5))
@@ -475,7 +496,8 @@ struct MarkdownConflict: LocalizedError {
         return PageRow(id: id, cells: [], whiteboard: board)
     }
 
-    private static func encodeText(_ text: NSAttributedString, noteID: UUID, in directory: URL) throws -> String {
+    private static func encodeText(_ text: NSAttributedString, noteID: UUID, in directory: URL,
+                                   inlineAssets: Bool) throws -> String {
         let string = text.string as NSString
         var output = ""
         var offset = 0
@@ -504,7 +526,7 @@ struct MarkdownConflict: LocalizedError {
                 let range = NSRange(location: offset, length: end - offset - (hasNewline ? 1 : 0))
                 let content = NSMutableAttributedString(attributedString: text.attributedSubstring(from: range))
                 content.removeAttribute(AssistantReplyFormat.attribute, range: NSRange(location: 0, length: content.length))
-                let body = try encodeText(content, noteID: noteID, in: directory)
+                let body = try encodeText(content, noteID: noteID, in: directory, inlineAssets: inlineAssets)
                 if !output.isEmpty && output.last != "\n" { output += "\n" }
                 output += format.openingMarker + "\n" + format.wrapMarkdown(body) + "\n"
                 output += AssistantReplyFormat.closingMarker + (hasNewline ? "\n" : "")
@@ -521,7 +543,7 @@ struct MarkdownConflict: LocalizedError {
                 content.removeAttribute(AssistantBox.attribute, range: NSRange(location: 0, length: content.length))
                 if !output.isEmpty && output.last != "\n" { output += "\n" }
                 output += box.openingMarker + "\n"
-                output += try encodeText(content, noteID: noteID, in: directory)
+                output += try encodeText(content, noteID: noteID, in: directory, inlineAssets: inlineAssets)
                 output += "\n" + AssistantBox.closingMarker + (hasNewline ? "\n" : "")
                 offset = end
                 continue
@@ -552,7 +574,10 @@ struct MarkdownConflict: LocalizedError {
             }
             if codeLanguage != nil { endCode(); output += "\n" }
             if let table = MarkdownTable.encode(text, from: offset, cellMarkup: { value, attributes, header in
-                markup(value, attributes: attributes, isHeading: header, inTable: true)
+                if inlineAssets, let source = attributes[ArticlePaste.imageSource] as? URL {
+                    return imageMarkup(attributes[.markdownImageAlternative] as? String ?? "图片", source.relativeString)
+                }
+                return markup(value, attributes: attributes, isHeading: header, inTable: true)
             }) {
                 output += table.markdown
                 offset = table.end
@@ -591,9 +616,18 @@ struct MarkdownConflict: LocalizedError {
             while cursor < NSMaxRange(content) {
                 var span = NSRange()
                 let attributes = text.attributes(at: cursor, longestEffectiveRange: &span, in: content)
-                if let attachment = attributes[.attachment] as? NSTextAttachment,
+                if inlineAssets, let source = attributes[ArticlePaste.imageSource] as? URL {
+                    let alt = attributes[.markdownImageAlternative] as? String ?? "图片"
+                    output += imageMarkup(alt, source.relativeString)
+                } else if let attachment = attributes[.attachment] as? NSTextAttachment,
                    let data = attachment.fileWrapper?.regularFileContents ?? ArticlePaste.image(of: attachment)?.tiffRepresentation {
                     let ext = assetExtension(attachment.fileWrapper?.preferredFilename)
+                    if inlineAssets {
+                        let mime = ext == "jpg" ? "jpeg" : ext == "tif" ? "tiff" : ext
+                        output += imageMarkup("图片", "data:image/\(mime);base64,\(data.base64EncodedString())")
+                        cursor = NSMaxRange(span)
+                        continue
+                    }
                     let name = digest(Data(data).base64EncodedString()).prefix(20)
                     let relative = "assets/\(noteID.uuidString.lowercased())/\(name).\(ext)"
                     let url = directory.appendingPathComponent(relative)
@@ -615,6 +649,12 @@ struct MarkdownConflict: LocalizedError {
 
     private static func digest(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func imageMarkup(_ alt: String, _ url: String) -> String {
+        let title = alt.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "]", with: "\\]")
+        let path = url.replacingOccurrences(of: " ", with: "%20").replacingOccurrences(of: ")", with: "%29")
+        return "![\(title)](\(path))"
     }
 
     private static func assetExtension(_ filename: String?) -> String {
@@ -806,6 +846,11 @@ struct MarkdownConflict: LocalizedError {
             if style?.textBlocks.isEmpty != false { text.replaceCharacters(in: range, with: "\n") }
         }
         return text
+    }
+
+    static func renderFilePreview(_ markdown: String, in directory: URL?) -> NSAttributedString {
+        renderText(markdown.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n"), in: directory)
     }
 
     private static func renderText(_ markdown: String, in directory: URL? = nil,
@@ -1011,12 +1056,20 @@ struct MarkdownConflict: LocalizedError {
                 attributes[.font] = chosen
             }
             if let image = run.imageURL {
-                if let directory, image.scheme == nil,
-                   let attachment = localImage(image.relativeString, in: directory) {
-                    result.append(attachment)
+                let alt = fragment.isEmpty ? "图片" : fragment
+                let embedded = image.absoluteString.range(of: #"^data:image/[a-zA-Z0-9.+-]+;base64,"#, options: .regularExpression)
+                    .flatMap { Data(base64Encoded: String(image.absoluteString[$0.upperBound...])) }
+                let attachment = embedded.flatMap(ArticlePaste.attachmentFromFile)
+                    ?? (image.scheme == nil ? directory.flatMap { localImage(image.relativeString, in: $0) } : nil)
+                if let attachment {
+                    let snapshot = NSMutableAttributedString(attributedString: attachment)
+                    snapshot.addAttributes([ArticlePaste.imageSource: image, .markdownImageAlternative: alt],
+                                           range: NSRange(location: 0, length: snapshot.length))
+                    result.append(snapshot)
                     continue
                 }
                 attributes[ArticlePaste.imageSource] = image
+                attributes[.markdownImageAlternative] = alt
                 if let scheme = image.scheme?.lowercased(), ["https", "http"].contains(scheme) { attributes[.link] = image }
                 result.append(NSAttributedString(string: fragment.isEmpty ? "图片" : fragment, attributes: attributes))
                 continue

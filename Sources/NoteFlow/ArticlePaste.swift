@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 @MainActor enum ArticlePaste {
     private static let pendingImage = NSAttributedString.Key("noteflow.pendingImage")
-    static let imageSource = NSAttributedString.Key("noteflow.clipboardImageSource")
+    nonisolated static let imageSource = NSAttributedString.Key("noteflow.clipboardImageSource")
     private static let markdownPattern = #"(?m)^ {0,3}(?:#{1,6}[ \t]+\S|`{3,}|~{3,}|>[ \t]|[-+*][ \t]+\S|[0-9]{1,9}[.)][ \t]+\S|\|[^\n]+\|)|!?\[[^\]\n]+\]\([^\n]+\)|\*\*[^*\n]+\*\*|(?<!\w)\*[^*\n]+\*(?!\w)|(?<!\w)_[^_\n]+_(?!\w)|~~[^~\n]+~~|`[^`\n]+`"#
     private static let structuredHTML = #"(?i)<(?:h[1-6]|ul|ol|li|table|pre|blockquote|img|strong|b|em|i|code|a)\b"#
 

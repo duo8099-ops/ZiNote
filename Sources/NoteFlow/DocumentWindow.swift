@@ -6,9 +6,18 @@ extension FocusedValues {
         typealias Value = UUID
     }
 
+    private struct LocalDocumentPath: FocusedValueKey {
+        typealias Value = String
+    }
+
     var documentID: UUID? {
         get { self[DocumentID.self] }
         set { self[DocumentID.self] = newValue }
+    }
+
+    var localDocumentPath: String? {
+        get { self[LocalDocumentPath.self] }
+        set { self[LocalDocumentPath.self] = newValue }
     }
 }
 
@@ -90,6 +99,96 @@ struct DocumentWindow: View {
                 NativeEditor.flushPendingDocuments()
                 store.flush()
             }
+        }
+    }
+}
+
+struct LocalDocumentWindow: View {
+    static let sceneID = "local-document"
+
+    let path: String?
+    @ObservedObject private var localFiles = LocalFiles.shared
+    @ObservedObject private var skins = SkinStore.shared
+    @AppStorage("appearance") private var appearance = Appearance.system
+    @StateObject private var commandPalette = CommandPaletteOverlay()
+    @State private var pinned = false
+    @State private var editingWhiteboard: PageRow?
+
+    var body: some View {
+        let session = path.flatMap { localFiles.session(for: $0) }
+        Group {
+            if let session, let note = session.store.note(session.store.selected) {
+                PageView(
+                    note: note,
+                    store: session.store,
+                    locationName: nil,
+                    searchJump: .constant(nil),
+                    editingWhiteboard: $editingWhiteboard,
+                    openLocation: {},
+                    chooseParent: {},
+                    selectTag: nil,
+                    editTags: {},
+                    windowPinned: $pinned,
+                    externalActions: ExternalPageActions(
+                        url: session.url,
+                        openInWindow: nil,
+                        save: { session.flush() },
+                        revealInFinder: { NSWorkspace.shared.activateFileViewerSelecting([session.url]) },
+                        openRelativeLink: { relative in session.openRelativeLink(relative, inWindow: true) }
+                    )
+                )
+                .id(session.path)
+                .focusedSceneValue(\.localDocumentPath, session.path)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    LocalFileSaveStatus(session: session)
+                }
+            } else {
+                ContentUnavailableView("此本地文档当前不可用", systemImage: "doc")
+                    .navigationTitle("ZiNote")
+                    .toolbar {
+                        ToolbarItem(placement: .primaryAction) {
+                            PageMoreMenu {
+                                [WindowPinning.menuEntry($pinned)]
+                            }
+                        }
+                    }
+            }
+        }
+        .background(WindowPinning(pinned: pinned).frame(width: 0, height: 0))
+        .background(PrismWindowChrome().frame(width: 0, height: 0))
+        .background(skins.current.colors.windowBg.color)
+        .frame(minWidth: 420, minHeight: 300)
+        .environmentObject(commandPalette)
+        .preferredColorScheme(appearance.scheme ?? skins.current.preferredWorkspaceScheme)
+        .tint(skins.current.colors.accent.color)
+        .onAppear {
+            if let path { _ = try? localFiles.ensureSession(forPath: path) }
+        }
+        .onChange(of: path) { _, newPath in
+            editingWhiteboard = nil
+            if let newPath { _ = try? localFiles.ensureSession(forPath: newPath) }
+        }
+        .onDisappear {
+            Task { @MainActor in
+                if let path { localFiles.session(for: path)?.flush() }
+            }
+        }
+    }
+}
+
+struct LocalFileSaveStatus: View {
+    @ObservedObject var session: ExternalMarkdownSession
+
+    var body: some View {
+        if let error = session.saveError {
+            HStack(spacing: 12) {
+                Text(error).foregroundStyle(.red)
+                Spacer(minLength: 0)
+                Button("重试保存") { session.saveToDisk() }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity)
+            .background(.regularMaterial)
         }
     }
 }

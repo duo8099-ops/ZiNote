@@ -50,6 +50,7 @@ struct EditorCell: View {
     let formatBrush: SelectionFormatBrush
     let focusOnMount: Bool
     let permitsColumns: Bool
+    let immediateSnapshot: Bool
     let bottomWritingSpace: CGFloat
     let minimumWritingHeight: CGFloat
     let fillsBlankSpace: Bool
@@ -57,6 +58,7 @@ struct EditorCell: View {
     let backspaceFromEmptyBody: (NSWindow) -> Bool
     let showImage: (NSImage) -> Void
     let openPage: (UUID) -> Void
+    var openExternalLink: ((URL) -> Bool)? = nil
     let createPage: () -> UUID?
     let insertWhiteboard: (Whiteboard, PageText, PageText) -> Void
     let insertCodeBlock: (CodeBlock, PageText, PageText) -> Void
@@ -95,10 +97,11 @@ struct EditorCell: View {
         VStack(alignment: .leading, spacing: 4) {
             NativeEditor(cell: cell, session: session, formatBrush: formatBrush, revision: revision,
                          typeface: typeface, skin: skins.current, focusOnMount: focusOnMount,
+                         immediateSnapshot: immediateSnapshot,
                          bottomWritingSpace: bottomWritingSpace, minimumWritingHeight: minimumWritingHeight,
                          fillsBlankSpace: fillsBlankSpace,
                          columnRowID: columnRowID, backspaceFromEmptyBody: backspaceFromEmptyBody,
-                         showImage: showImage, openPage: openPage,
+                         showImage: showImage, openPage: openPage, openExternalLink: openExternalLink,
                          save: save, changed: { revision &+= 1; onEdit() },
                          restyled: { revision &+= 1 }, pasteStatus: { pasteStatus = $0 },
                          didFocus: didFocus, didBlur: didBlur, tableContextChanged: tableContextChanged,
@@ -126,6 +129,22 @@ struct EditorCell: View {
                 LineGutter(control: line, editor: editor)
                     .frame(width: isHeading ? 24 : 36, height: 20, alignment: .trailing)
                     .offset(y: line.centerY - 10)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if let guides = session.tableGuides {
+                TableBorderGuideLinesOverlay(guides: guides, hoveredAxis: session.hoveredTableAxis, gutterWidth: Self.gutterWidth)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if let guides = session.tableGuides, let editor = session.view {
+                TableGuideRowHandleOverlay(guides: guides, hoveredAxis: session.hoveredTableAxis, editor: editor, gutterWidth: Self.gutterWidth)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if let guides = session.tableGuides, guides.canAddColumn, let editor = session.view {
+                TableGuideColumnHandleOverlay(guides: guides, hoveredAxis: session.hoveredTableAxis, editor: editor, gutterWidth: Self.gutterWidth)
             }
         }
         .overlay(alignment: .topLeading) {
@@ -290,6 +309,7 @@ struct NativeEditor: NSViewRepresentable {
     let typeface: EditorTypeface
     let skin: Skin
     let focusOnMount: Bool
+    let immediateSnapshot: Bool
     let bottomWritingSpace: CGFloat
     let minimumWritingHeight: CGFloat
     let fillsBlankSpace: Bool
@@ -297,6 +317,7 @@ struct NativeEditor: NSViewRepresentable {
     let backspaceFromEmptyBody: (NSWindow) -> Bool
     let showImage: (NSImage) -> Void
     let openPage: (UUID) -> Void
+    let openExternalLink: ((URL) -> Bool)?
     let save: (PageText) -> Void
     let changed: () -> Void
     let restyled: () -> Void
@@ -541,7 +562,8 @@ struct NativeEditor: NSViewRepresentable {
             }
             view.reportHeadingLayout()
             dirty = true
-            scheduleSaveIfNeeded()
+            if parent.immediateSnapshot { flushPendingDocument() }
+            else { scheduleSaveIfNeeded() }
         }
 
         @MainActor func scheduleSaveIfNeeded() {
@@ -568,6 +590,9 @@ struct NativeEditor: NSViewRepresentable {
             guard let url = (link as? URL) ?? (link as? String).flatMap({ URL(string: $0) }) else { return true }
             if let id = PageLink.destination(url) {
                 parent.openPage(id)
+                return true
+            }
+            if let openExternalLink = parent.openExternalLink, openExternalLink(url) {
                 return true
             }
             return !["https", "http", "mailto"].contains(url.scheme ?? "")
