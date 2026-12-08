@@ -25,6 +25,7 @@ struct TableHoverGuides: Equatable {
     let rowIndex: Int
     let columnIndex: Int
     let rowGuideY: CGFloat
+    let resizeCellIndex: Int?
     let insertRowAbove: Bool
     let columnGuideX: CGFloat
     let columnGuideAtTop: Bool
@@ -182,7 +183,7 @@ extension PageTextView {
         if session.lineControl != next { session.lineControl = next }
     }
 
-    private func computeTableGuides(at point: NSPoint, cellLocation: Int) -> TableHoverGuides? {
+    func computeTableGuides(at point: NSPoint, cellLocation: Int) -> TableHoverGuides? {
         guard isEditable, let storage = textStorage, let manager = layoutManager, let container = textContainer,
               let hoveredBlock = tableBlock(at: cellLocation) else { return nil }
         let table = hoveredBlock.table
@@ -307,6 +308,7 @@ extension PageTextView {
             rowIndex: rowIndex,
             columnIndex: colIndex,
             rowGuideY: rowGuideY,
+            resizeCellIndex: cellLocations[insertRowAbove ? rowIndex - 1 : rowIndex]?[colIndex],
             insertRowAbove: insertRowAbove,
             columnGuideX: columnGuideX,
             columnGuideAtTop: columnGuideAtTop,

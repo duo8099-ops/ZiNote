@@ -285,6 +285,7 @@ import UniformTypeIdentifiers
 
     static func measuringCopy(_ source: NSAttributedString, width: CGFloat) -> NSAttributedString {
         let result = NSMutableAttributedString(attributedString: source)
+        MarkdownTable.isolateLayout(in: result)
         source.enumerateAttribute(.attachment, in: NSRange(location: 0, length: source.length)) { value, range, _ in
             guard let attachment = value as? NSTextAttachment, let image = scaledImage(for: attachment, width: width) else { return }
             let clone = NSTextAttachment()

@@ -6,6 +6,57 @@ struct MarkdownTable {
     let alignments: [NSTextAlignment]
     let lineCount: Int
 
+    // AppKit keeps mutable row geometry on the table itself. A layout probe
+    // must not share that geometry with the editor's live layout manager.
+    static func isolateLayout(in text: NSMutableAttributedString) {
+        var tables: [ObjectIdentifier: NSTextTable] = [:]
+        var cells: [ObjectIdentifier: NSTextTableBlock] = [:]
+        var styles: [(NSRange, NSParagraphStyle)] = []
+        text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let paragraph = value as? NSParagraphStyle,
+                  paragraph.textBlocks.contains(where: { $0 is NSTextTableBlock }),
+                  let style = paragraph.mutableCopy() as? NSMutableParagraphStyle else { return }
+            style.textBlocks = paragraph.textBlocks.map { block in
+                guard let cell = block as? NSTextTableBlock else { return block }
+                let cellID = ObjectIdentifier(cell)
+                if let existing = cells[cellID] { return existing }
+                let tableID = ObjectIdentifier(cell.table)
+                let table = tables[tableID] ?? {
+                    let copy = NSTextTable()
+                    copy.numberOfColumns = cell.table.numberOfColumns
+                    copy.layoutAlgorithm = cell.table.layoutAlgorithm
+                    copy.collapsesBorders = cell.table.collapsesBorders
+                    copy.hidesEmptyCells = cell.table.hidesEmptyCells
+                    copyGeometry(from: cell.table, to: copy)
+                    tables[tableID] = copy
+                    return copy
+                }()
+                let copy = NSTextTableBlock(table: table, startingRow: cell.startingRow, rowSpan: cell.rowSpan,
+                                            startingColumn: cell.startingColumn, columnSpan: cell.columnSpan)
+                copyGeometry(from: cell, to: copy)
+                cells[cellID] = copy
+                return copy
+            }
+            styles.append((range, style))
+        }
+        for (range, style) in styles { text.addAttribute(.paragraphStyle, value: style, range: range) }
+    }
+
+    private static func copyGeometry(from source: NSTextBlock, to target: NSTextBlock) {
+        target.verticalAlignment = source.verticalAlignment
+        target.backgroundColor = source.backgroundColor
+        for dimension: NSTextBlock.Dimension in [.width, .minimumWidth, .maximumWidth, .height, .minimumHeight, .maximumHeight] {
+            target.setValue(source.value(for: dimension), type: source.valueType(for: dimension), for: dimension)
+        }
+        for edge: NSRectEdge in [.minX, .maxX, .minY, .maxY] {
+            target.setBorderColor(source.borderColor(for: edge), for: edge)
+            for layer: NSTextBlock.Layer in [.padding, .border, .margin] {
+                target.setWidth(source.width(for: layer, edge: edge), type: source.widthValueType(for: layer, edge: edge),
+                                for: layer, edge: edge)
+            }
+        }
+    }
+
     static func parse(_ lines: [String], at start: Int) -> Self? {
         guard start + 1 < lines.count, let headings = cells(lines[start]), let markers = cells(lines[start + 1]),
               !headings.isEmpty, headings.count == markers.count else { return nil }

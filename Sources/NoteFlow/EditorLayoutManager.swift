@@ -3,6 +3,41 @@ import AppKit
 final class EditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     private(set) var foldedRanges: [NSRange] = []
 
+    override func processEditing(for storage: NSTextStorage, edited mask: NSTextStorageEditActions,
+                                 range edited: NSRange, changeInLength delta: Int, invalidatedRange invalidated: NSRange) {
+        // A changed cell can move every following row. Invalidate the complete
+        // table so partially visible rows are redrawn with the same geometry.
+        let affected = tableLayoutRange(in: storage, around: invalidated)
+        super.processEditing(for: storage, edited: mask, range: edited,
+                             changeInLength: delta, invalidatedRange: affected)
+        if affected != invalidated { invalidateDisplay(forCharacterRange: affected) }
+    }
+
+    private func tableLayoutRange(in storage: NSTextStorage, around range: NSRange) -> NSRange {
+        guard storage.length > 0, range.location <= storage.length, NSMaxRange(range) <= storage.length else { return range }
+        let string = storage.string as NSString
+        func table(at location: Int) -> NSTextTable? {
+            let style = storage.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle
+            return (style?.textBlocks.first as? NSTextTableBlock)?.table
+        }
+        var lower = range.location
+        var upper = NSMaxRange(range)
+        if lower < storage.length, let first = table(at: lower) {
+            lower = string.paragraphRange(for: NSRange(location: lower, length: 0)).location
+            while lower > 0, table(at: lower - 1) === first {
+                lower = string.paragraphRange(for: NSRange(location: lower - 1, length: 0)).location
+            }
+        }
+        let last = min(max(0, upper - 1), storage.length - 1)
+        if let lastTable = table(at: last) {
+            upper = NSMaxRange(string.paragraphRange(for: NSRange(location: last, length: 0)))
+            while upper < storage.length, table(at: upper) === lastTable {
+                upper = NSMaxRange(string.paragraphRange(for: NSRange(location: upper, length: 0)))
+            }
+        }
+        return NSRange(location: lower, length: upper - lower)
+    }
+
     @discardableResult
     func applyHeadingFolds(_ ranges: [NSRange]) -> Bool {
         guard foldedRanges != ranges, let textStorage else { return false }
@@ -270,10 +305,11 @@ final class EditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         drawCallouts(in: glyphsToShow, origin: origin)
         drawQuoteBars(in: glyphsToShow, origin: origin)
         drawPageLinks(in: glyphsToShow, origin: origin)
-        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        super.drawBackground(forGlyphRange: includingTableRowEdges(glyphsToShow), at: origin)
     }
 
-    override func drawGlyphs(forGlyphRange visible: NSRange, at origin: NSPoint) {
+    override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        let visible = includingTableRowEdges(glyphsToShow)
         guard visible.length > 0, let storage = textStorage, let container = textContainers.first else {
             super.drawGlyphs(forGlyphRange: visible, at: origin)
             return
@@ -305,6 +341,38 @@ final class EditorLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             cursor = NSMaxRange(glyphs)
         }
         drawPlainGlyphs(from: cursor, until: NSMaxRange(visible), origin: origin)
+    }
+
+    private func includingTableRowEdges(_ glyphs: NSRange) -> NSRange {
+        guard glyphs.length > 0, let storage = textStorage else { return glyphs }
+        let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        guard characters.length > 0, NSMaxRange(characters) <= storage.length else { return glyphs }
+        let source = storage.string as NSString
+        func cell(at location: Int) -> NSTextTableBlock? {
+            let style = storage.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle
+            return style?.textBlocks.first as? NSTextTableBlock
+        }
+        func sameRow(_ lhs: NSTextTableBlock?, _ rhs: NSTextTableBlock) -> Bool {
+            lhs?.table === rhs.table && lhs?.startingRow == rhs.startingRow
+        }
+        // Characters are ordered by cell, so a clipped redraw can start in a
+        // later column while an earlier column still overlaps the dirty rect.
+        var start = characters.location
+        var end = NSMaxRange(characters)
+        if let first = cell(at: start) {
+            start = source.paragraphRange(for: NSRange(location: start, length: 0)).location
+            while start > 0, sameRow(cell(at: start - 1), first) {
+                start = source.paragraphRange(for: NSRange(location: start - 1, length: 0)).location
+            }
+        }
+        if let last = cell(at: end - 1) {
+            end = NSMaxRange(source.paragraphRange(for: NSRange(location: end - 1, length: 0)))
+            while end < source.length, sameRow(cell(at: end), last) {
+                end = NSMaxRange(source.paragraphRange(for: NSRange(location: end, length: 0)))
+            }
+        }
+        guard start != characters.location || end != NSMaxRange(characters) else { return glyphs }
+        return glyphRange(forCharacterRange: NSRange(location: start, length: end - start), actualCharacterRange: nil)
     }
 
     private func drawPlainGlyphs(from start: Int, until end: Int, origin: CGPoint) {

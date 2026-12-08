@@ -12,7 +12,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-macOS%2014%2B%20(Apple%20Silicon)-2E5BFF?style=flat-square" alt="macOS 14+" />
   <img src="https://img.shields.io/badge/Swift-5.9%20%2F%20SwiftUI%20%2B%20AppKit-F05138?style=flat-square" alt="Swift" />
-  <img src="https://img.shields.io/badge/version-v1.0.1-1E7E4C?style=flat-square" alt="v1.0.1" />
+  <img src="https://img.shields.io/badge/version-v1.0.2-1E7E4C?style=flat-square" alt="v1.0.2" />
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="Apache-2.0" />
 </p>
 
@@ -53,8 +53,8 @@
 ## Download & Install
 
 1. Download the latest release from the **[Releases](../../releases)** page:
-   - Recommended: `ZiNote-1.0.1-macOS-arm64.dmg`
-   - Portable archive: `ZiNote-1.0.1-macOS-arm64.zip`
+   - Recommended: `ZiNote-1.0.2-macOS-arm64.dmg`
+   - Portable archive: `ZiNote-1.0.2-macOS-arm64.zip`
 2. Open the `.dmg` and drag **ZiNote** into **Applications**:
 
 <p align="center">

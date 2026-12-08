@@ -12,7 +12,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-macOS%2014%2B%20(Apple%20Silicon)-2E5BFF?style=flat-square" alt="macOS 14+" />
   <img src="https://img.shields.io/badge/Swift-5.9%20%2F%20SwiftUI%20%2B%20AppKit-F05138?style=flat-square" alt="Swift" />
-  <img src="https://img.shields.io/badge/version-v1.0.1-1E7E4C?style=flat-square" alt="v1.0.1" />
+  <img src="https://img.shields.io/badge/version-v1.0.2-1E7E4C?style=flat-square" alt="v1.0.2" />
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="Apache-2.0" />
 </p>
 
@@ -53,8 +53,8 @@
 ## 下载与安装
 
 1. 前往本仓库右侧的 **[Releases](../../releases)** 页面，下载最新版本安装包：
-   - 推荐：`ZiNote-1.0.1-macOS-arm64.dmg`（可视化拖拽安装）
-   - 免安装：`ZiNote-1.0.1-macOS-arm64.zip`
+   - 推荐：`ZiNote-1.0.2-macOS-arm64.dmg`（可视化拖拽安装）
+   - 免安装：`ZiNote-1.0.2-macOS-arm64.zip`
 2. 打开 `.dmg` 后，将 **ZiNote** 拖入右侧 **Applications** 文件夹即可完成安装：
 
 <p align="center">

@@ -338,6 +338,7 @@ struct NativeEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> PageTextView {
         let storage = NSTextStorage()
         let manager = EditorLayoutManager()
+        manager.allowsNonContiguousLayout = false
         let container = NSTextContainer(containerSize: NSSize(width: 396, height: CGFloat.greatestFiniteMagnitude))
         storage.addLayoutManager(manager)
         manager.addTextContainer(container)
@@ -353,7 +354,9 @@ struct NativeEditor: NSViewRepresentable {
         view.isAutomaticDashSubstitutionEnabled = false
         view.drawsBackground = false
         view.wantsLayer = true
-        view.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        // This view draws into its backing layer. Keep the layer's rendered
+        // content in step with SwiftUI's frame updates, including height-only changes.
+        view.layerContentsRedrawPolicy = .duringViewResize
         view.insertionPointColor = skin.colors.ink.nsColor()
         view.isVerticallyResizable = false
         view.isHorizontallyResizable = false
@@ -431,10 +434,12 @@ struct NativeEditor: NSViewRepresentable {
         view.updateTypeface(typeface)
         view.applyHeadingFolds(foldedRanges)
         if context.coordinator.measuredSkin != skin.id || context.coordinator.measuredRevision != revision
+            || context.coordinator.measuredContentVersion != view.contentVersion
             || context.coordinator.measuredTypeface != typeface || context.coordinator.measuredFolds != foldedRanges {
             context.coordinator.sizes.removeAll(keepingCapacity: true)
             context.coordinator.measuredSkin = skin.id
             context.coordinator.measuredRevision = revision
+            context.coordinator.measuredContentVersion = view.contentVersion
             context.coordinator.measuredTypeface = typeface
             context.coordinator.measuredFolds = foldedRanges
         }
@@ -488,6 +493,7 @@ struct NativeEditor: NSViewRepresentable {
         private var displayedCell: PageText
         var storage: NSTextStorage?
         var measuredRevision = -1
+        var measuredContentVersion = -1
         var measuredFolds: [NSRange] = []
         var reportedFolds: [NSRange] = []
         var measuredSkin: String?
@@ -556,9 +562,11 @@ struct NativeEditor: NSViewRepresentable {
             view.suppressLineControlWhileTyping()
             parent.changed()
             let version = view.contentVersion
-            DispatchQueue.main.async { [weak view] in
-                guard let view, view.contentVersion == version else { return }
-                view.scrollInsertionCaretIntoView()
+            if !view.keepsTableViewport {
+                DispatchQueue.main.async { [weak view] in
+                    guard let view, view.contentVersion == version else { return }
+                    view.scrollInsertionCaretIntoView()
+                }
             }
             view.reportHeadingLayout()
             dirty = true

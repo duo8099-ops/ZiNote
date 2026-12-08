@@ -15,7 +15,10 @@ struct PageText: Codable, Identifiable, Equatable {
     }
 
     @MainActor init(_ text: NSAttributedString) {
-        let snapshot = ArticlePaste.snapshot(text)
+        let snapshot = NSMutableAttributedString(attributedString: ArticlePaste.snapshot(text))
+        // RTFD serialization may lay out the table. A snapshot must have its
+        // own table and cell objects so it cannot change the live layout.
+        MarkdownTable.isolateLayout(in: snapshot)
         content = snapshot.string
         let full = NSRange(location: 0, length: snapshot.length)
         var ranges: [NSRange] = []

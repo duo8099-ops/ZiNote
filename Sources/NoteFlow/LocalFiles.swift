@@ -332,12 +332,7 @@ struct LocalFilesSidebar: View {
                 SidebarChildrenContainer {
                     let loose = files.items(in: nil)
                     if loose.isEmpty && files.groups.isEmpty {
-                        Button("打开本地文件…") { pickFiles() }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 12))
-                            .foregroundStyle(colors.ink3.color.opacity(0.82))
-                            .padding(.horizontal, 9)
-                            .frame(height: 24, alignment: .leading)
+                        SidebarEmptyRow("打开本地文件…") { pickFiles() }
                     }
                     ForEach(loose) { item in fileRow(item, indented: false) }
                     ForEach(files.groups) { group in groupRow(group) }
@@ -534,7 +529,7 @@ private struct LocalFileRow: View {
             }
             entries.append(.divider)
             entries.append(.submenu(title: "移动到分组", designGlyph: .folder, items: groupEntries))
-            entries.append(.item(title: "从本地文件移除", designGlyph: .cmTrash, destructive: true, action: onForget))
+            entries.append(.item(title: "从笔记中删除", designGlyph: .cmRemovePage, destructive: true, action: onForget))
         }
         return entries
     }

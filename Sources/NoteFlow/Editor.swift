@@ -799,6 +799,7 @@ enum Action: Equatable {
     func scheduleSelectionToolbar() { selectionToolbar.schedule(for: self) }
     func hideSelectionToolbar() { selectionToolbar.hide() }
     private var programmaticEdit = false
+    private(set) var keepsTableViewport = false
     var openPage: ((UUID) -> Void)?
     var showImage: ((NSImage) -> Void)?
     var layoutChanged: (() -> Void)?
@@ -978,11 +979,15 @@ enum Action: Equatable {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
-        let widthChanged = bounds.width != newSize.width
-        super.setFrameSize(newSize)
-        if widthChanged {
+        let oldSize = frame.size
+        if oldSize.width != newSize.width {
             layoutText(at: newSize.width)
+        }
+        super.setFrameSize(newSize)
+        if oldSize != newSize {
             needsDisplay = true
+        }
+        if oldSize.width != newSize.width {
             DispatchQueue.main.async { [weak self] in
                 self?.reportHeadingLayout()
             }
@@ -997,14 +1002,19 @@ enum Action: Equatable {
         typingAttributes = style
     }
 
-    func replace(_ range: NSRange, with replacement: NSAttributedString) {
+    func replace(_ range: NSRange, with replacement: NSAttributedString,
+                 tableCaret: Int? = nil) {
         guard let storage = textStorage, NSMaxRange(range) <= storage.length,
               shouldChangeText(in: range, replacementString: replacement.string) else { return }
         programmaticEdit = true
+        keepsTableViewport = tableCaret != nil
+        defer {
+            keepsTableViewport = false
+            programmaticEdit = false
+        }
         storage.replaceCharacters(in: range, with: replacement)
-        setSelectedRange(NSRange(location: range.location + replacement.length, length: 0))
+        setSelectedRange(NSRange(location: tableCaret ?? range.location + replacement.length, length: 0))
         didChangeText()
-        programmaticEdit = false
     }
 
     func apply(_ block: Block, removing range: NSRange, prefix customPrefix: String? = nil) {
@@ -1555,6 +1565,7 @@ enum Action: Equatable {
             scheduleSelectionToolbar()
             if singleClick { updateLineControl(at: point) }
         }
+        if singleClick, trackTableRowResize(at: point) { return }
         if singleClick || event.clickCount == 2,
            let index = imageIndex(at: point) {
             if singleClick {
@@ -1637,6 +1648,7 @@ enum Action: Equatable {
         let body = Block.body.attributes
         let style = typeface?.apply(to: body) ?? body
         let probe = NSTextStorage(attributedString: storage)
+        MarkdownTable.isolateLayout(in: probe)
         probe.append(NSAttributedString(string: "\n中\n中", attributes: style))
         let manager = EditorLayoutManager()
         let measuring = NSTextContainer(containerSize: container.containerSize)

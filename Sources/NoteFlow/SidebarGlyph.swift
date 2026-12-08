@@ -521,18 +521,40 @@ struct SidebarDisclosure: View {
     }
 }
 
-/// 左侧栏统一空态提示行（位于子级缩进容器内）。
+/// 左侧栏统一空态提示行（位于子级缩进容器内，文字左缘与一级标题文字严格垂直对齐于 x = 34pt）。
 struct SidebarEmptyRow: View {
     let text: String
+    var action: (() -> Void)? = nil
     @ObservedObject private var skins = SkinStore.shared
+    @State private var hovered = false
 
-    init(_ text: String) { self.text = text }
+    init(_ text: String, action: (() -> Void)? = nil) {
+        self.text = text
+        self.action = action
+    }
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 12))
-            .foregroundStyle(skins.current.colors.ink3.color.opacity(0.78))
-            .padding(.horizontal, 9)
-            .frame(height: 24, alignment: .leading)
+        let colors = skins.current.colors
+        let shape = RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+        let row = HStack(spacing: 0) {
+            Text(text)
+                .font(.system(size: 12.5))
+                .foregroundStyle(colors.ink3.color.opacity(hovered && action != nil ? 0.98 : 0.78))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 23)
+        .padding(.trailing, 9)
+        .frame(height: 28, alignment: .leading)
+        .contentShape(shape)
+
+        if let action {
+            Button(action: action) { row }
+                .buttonStyle(.plain)
+                .background(shape.fill(hovered ? colors.ink.color.opacity(0.045) : .clear))
+                .onHover { hovered = $0 }
+        } else {
+            row
+        }
     }
 }

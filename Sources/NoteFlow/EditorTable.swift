@@ -25,6 +25,45 @@ private struct EditorTable {
         return (style as? NSParagraphStyle)?.textBlocks.first as? NSTextTableBlock
     }
 
+    func trackTableRowResize(at point: NSPoint) -> Bool {
+        guard isEditable, let window, let manager = layoutManager, let container = textContainer,
+              manager.numberOfGlyphs > 0 else { return false }
+        let origin = textContainerOrigin
+        let glyph = manager.glyphIndex(for: NSPoint(x: point.x - origin.x, y: point.y - origin.y), in: container)
+        guard glyph < manager.numberOfGlyphs,
+              let guides = computeTableGuides(at: point, cellLocation: manager.characterIndexForGlyph(at: glyph)),
+              let cell = guides.resizeCellIndex, abs(point.y - guides.rowGuideY) <= 3,
+              (guides.tableRect.minX...guides.tableRect.maxX).contains(point.x) else { return false }
+
+        // Track the horizontal border separately from NSTextView's selection
+        // drag. Commit once on mouse-up so intermediate sizes never move the caret.
+        defer { paragraphDropY = nil; needsDisplay = true }
+        while let event = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let delta = convert(event.locationInWindow, from: nil).y - point.y
+            if event.type == .leftMouseUp {
+                if abs(delta) >= 2 { resizeTableRow(at: cell, by: delta) }
+                break
+            }
+            paragraphDropY = guides.rowGuideY + delta
+            needsDisplay = true
+        }
+        return true
+    }
+
+    func resizeTableRow(at location: Int, by delta: CGFloat) {
+        guard let storage = textStorage, let table = editableTable(at: location) else { return }
+        let resized = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: table.range))
+        MarkdownTable.isolateLayout(in: resized)
+        var updated = Set<ObjectIdentifier>()
+        resized.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: resized.length)) { value, _, _ in
+            guard let cell = (value as? NSParagraphStyle)?.textBlocks.first as? NSTextTableBlock,
+                  cell.startingRow == table.selected.row, updated.insert(ObjectIdentifier(cell)).inserted else { return }
+            let padding = cell.width(for: .padding, edge: .maxY)
+            cell.setWidth(max(0, padding + delta), type: .absoluteValueType, for: .padding, edge: .maxY)
+        }
+        replace(table.range, with: resized, tableCaret: location)
+    }
+
     func insertTable(replacing range: NSRange, rows: Int = 2, columns: Int = 3) {
         guard isEditable, (1...TableSize.rowLimit).contains(rows), (1...TableSize.columnLimit).contains(columns),
               let storage = textStorage, NSMaxRange(range) <= storage.length, tableBlock(at: range.location) == nil else { return }
@@ -162,11 +201,20 @@ private struct EditorTable {
         if table.endsWithNewline {
             result.append(NSAttributedString(string: "\n", attributes: result.attributes(at: result.length - 1, effectiveRange: nil)))
         }
-        replace(table.range, with: result)
+        let fullRange = NSRange(location: 0, length: result.length)
+        var target: Int?
+        result.enumerateAttribute(.paragraphStyle, in: fullRange) { value, range, stop in
+            guard let block = (value as? NSParagraphStyle)?.textBlocks.first as? NSTextTableBlock,
+                  block.startingRow == focusRow, block.startingColumn == column else { return }
+            let skip = (result.string as NSString).character(at: range.location) == 0x200B ? 1 : 0
+            target = table.range.location + range.location + skip
+            stop.pointee = true
+        }
+        guard let target else { return }
+        replace(table.range, with: result, tableCaret: target)
         window?.makeFirstResponder(self)
-        if let updated = editableTable(at: table.range.location),
-           let cell = updated.cells.first(where: { $0.row == focusRow && $0.column == column }) {
-            positionInCell(cell.content.location)
+        if let storage = textStorage, storage.length > 0 {
+            useTypingAttributes(storage.attributes(at: min(target, storage.length - 1), effectiveRange: nil))
         }
     }
 

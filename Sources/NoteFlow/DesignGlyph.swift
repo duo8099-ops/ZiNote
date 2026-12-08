@@ -18,8 +18,8 @@ enum DesignGlyph {
     case tbBold, tbItalic, tbUnderline, tbStrike
     case tbColorA, tbHighlight, tbBrush, tbAI, tbPrompt
 
-    // Context Menus (13)
-    case cmNewPage, cmNewFolder, cmExpandAll, cmCollapseAll
+    // Context Menus (14)
+    case cmNewPage, cmRemovePage, cmNewFolder, cmExpandAll, cmCollapseAll
     case cmWindow, cmSubpage, cmStar, cmStarFill, cmParent, cmArchive, cmUp, cmDown, cmTrash
 
     // Whiteboard (14)
@@ -89,7 +89,7 @@ private extension DesignGlyph {
         case .calPrev, .calNext, .chevronDown, .chevronRight, .closeX, .tbItalic, .tbColorA, .ringOpen: 1.5
         case .tbAI: 1.35
         case .folder, .doc, .setAI, .tbHighlight, .tbBrush, .tbPrompt,
-             .cmNewPage, .cmNewFolder, .cmWindow, .cmSubpage, .cmStar, .cmArchive, .cmTrash,
+             .cmNewPage, .cmRemovePage, .cmNewFolder, .cmWindow, .cmSubpage, .cmStar, .cmArchive, .cmTrash,
              .wbMind, .wbShapes, .wbSticky, .wbFrame, .wbLane, .wbComment, .wbCopy,
              .tdToday, .tdWeek, .tdList, .cbWrap: 1.4
         default: 1.45
@@ -489,6 +489,11 @@ private extension DesignGlyph {
                 p.addRoundedRect(in: CGRect(x: 3.1, y: 2.15, width: 9.8, height: 11.7), cornerSize: CGSize(width: 2.1, height: 2.1))
                 p.move(to: CGPoint(x: 8, y: 6.05)); p.addLine(to: CGPoint(x: 8, y: 9.95))
                 p.move(to: CGPoint(x: 6.05, y: 8)); p.addLine(to: CGPoint(x: 9.95, y: 8))
+            }
+        case .cmRemovePage:
+            return Path { p in
+                p.addRoundedRect(in: CGRect(x: 3.1, y: 2.15, width: 9.8, height: 11.7), cornerSize: CGSize(width: 2.1, height: 2.1))
+                p.move(to: CGPoint(x: 5.85, y: 8)); p.addLine(to: CGPoint(x: 10.15, y: 8))
             }
         case .cmNewFolder:
             var p = Self.folderPath()
